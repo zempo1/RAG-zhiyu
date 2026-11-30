@@ -128,6 +128,7 @@ import {
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import "pdfjs-dist/web/pdf_viewer.css";
 import type { Citation } from "../../api/knowledge-bases";
+import { getFormulaBounds } from "../../api/knowledge-bases";
 import { getAuthHeaders, handleUnauthorized } from "../../utils/request";
 import { transformAnchorRect, type NormalizedRect } from "./pdf-anchors";
 
@@ -217,8 +218,11 @@ function find(again: boolean, previous = false) {
   });
   if (!query.value) findStatus.value = "";
 }
+const formulaBounds = ref<NormalizedRect | null>(null);
 function rectangles() {
   const location = props.citation?.location;
+  if (formulaBounds.value && location?.regionImage)
+    return [{ page: location.regionImage.page, rect: formulaBounds.value }];
   if (location?.anchorVersion === 1 && location.anchors?.length)
     return location.anchors.flatMap((anchor) =>
       anchor.rects.map((rect) => ({ page: anchor.page, rect })),
@@ -262,12 +266,17 @@ function paintHighlights() {
     overlay.append(highlight);
     if (page === targetPage.value) first ||= highlight;
   }
-  if (pendingScroll && first) {
+  const scroller = container.value;
+  if (pendingScroll && first && scroller) {
     pendingScroll = false;
-    first.scrollIntoView({
-      block: "center",
-      inline: "nearest",
-      behavior: "instant" as ScrollBehavior,
+    const target = first.getBoundingClientRect();
+    const viewport = scroller.getBoundingClientRect();
+    const left = viewport.left + scroller.clientLeft;
+    const right = left + scroller.clientWidth;
+    scroller.scrollBy({
+      top: target.top + target.height / 2 - viewport.top - scroller.clientTop - scroller.clientHeight / 2,
+      left: target.left < left ? target.left - left : Math.max(0, target.right - right),
+      behavior: "instant",
     });
   }
 }
@@ -460,9 +469,22 @@ function retry() {
 }
 watch(
   () => props.citation,
-  () => {
+  (citation, _, onCleanup) => {
+    formulaBounds.value = null;
     void navigateCitation();
+    const loc = citation?.location;
+    const image = loc?.regionImage;
+    if (!citation || loc?.contentType !== "formula" || !image || image.versionId !== citation.versionId) return;
+    const controller = new AbortController();
+    onCleanup(() => controller.abort());
+    void getFormulaBounds(citation.documentId, image, controller.signal).then(({ rect }) => {
+      if (!controller.signal.aborted && rect) {
+        formulaBounds.value = rect;
+        paintHighlights();
+      }
+    }).catch(() => { /* Keep the saved anchors if the versioned asset is unavailable. */ });
   },
+  { immediate: true },
 );
 onMounted(() => {
   void load();

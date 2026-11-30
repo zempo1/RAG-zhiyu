@@ -12,7 +12,7 @@ LABELS = {
     'content': 'text', 'paragraph': 'text', 'sidebar_text': 'text',
     'doc_title': 'title', 'document_title': 'title', 'paragraph_title': 'title',
     'section_title': 'title', 'title': 'title', 'table': 'table',
-    'image': 'figure', 'figure': 'figure', 'chart': 'figure', 'formula': 'figure',
+    'image': 'figure', 'figure': 'figure', 'chart': 'figure', 'formula': 'formula',
     'algorithm': 'figure', 'seal': 'figure',
     'figure_caption': 'caption', 'table_caption': 'caption', 'chart_caption': 'caption',
     'figure_title': 'caption',
@@ -55,24 +55,36 @@ def detection_box(polygon, width, height):
                  max(p[0] for p in polygon), max(p[1] for p in polygon)], width, height)
 
 
-def text_only_candidate(rgb, boxes):
-    """Prefer visual recognition when a raster has structure beyond prose lines."""
+def classify_text_region(rgb, boxes):
+    """Distinguish aligned columns and graphics from ordinary prose."""
     if not 2 <= len(boxes) <= 400:
-        return False
+        return 'text_box_count'
     rgb = ImageOps.contain(rgb, (768, 768)) if max(rgb.size) > 768 else rgb
     width, height = rgb.size
     previous = None
+    divided_rows = []
     for box in sorted(boxes, key=lambda b: (b[1] + b[3], b[0])):
         x0, y0, x1, y1 = box
         if (x1 - x0) * width < 1.25 * (y1 - y0) * height:
-            return False
+            return 'non_line_text_box'
         if previous:
             px0, py0, px1, py1 = previous
             overlap = min(y1, py1) - max(y0, py0)
             gap = max(x0, px0) - min(x1, px1)
-            # Separate cells sharing a baseline are a table/column signal.
+            # A title and label can share a baseline in ordinary prose.
+            # Require consistent column starts on distinct rows.
             if overlap >= 0.55 * min(y1 - y0, py1 - py0) and gap * width >= (y1 - y0) * height:
-                return False
+                left, right = sorted((px0, x0))
+                top, bottom = min(py0, y0), max(py1, y1)
+                tolerance = max(0.015, (bottom - top) * height / width)
+                if any(
+                    old_bottom <= top
+                    and abs(old_left - left) <= tolerance
+                    and abs(old_right - right) <= tolerance
+                    for old_left, old_right, old_bottom in divided_rows
+                ):
+                    return 'repeated_columns'
+                divided_rows.append((left, right, bottom))
         previous = box
 
     background = Image.new('RGB', rgb.size, tuple(ImageStat.Stat(rgb).median))
@@ -81,7 +93,7 @@ def text_only_candidate(rgb, boxes):
     foreground = foreground.point([0] * 42 + [255] * 214)
     ink = foreground.histogram()[255]
     if ink < 24 or ink > width * height * 0.35:
-        return False
+        return 'ink_density'
 
     # Continuous edges in either direction can be axes, grids or connectors,
     # including an edge accidentally enclosed in a detector polygon.
@@ -90,13 +102,17 @@ def text_only_candidate(rgb, boxes):
         pixels = axis.tobytes()
         stroke = b'\xff' * max(18, round(stride * 0.18))
         if any(stroke in pixels[offset:offset + stride] for offset in range(0, len(pixels), stride)):
-            return False
+            return 'continuous_stroke'
 
     non_text = foreground.copy()
     draw = ImageDraw.Draw(non_text)
     for x0, y0, x1, y1 in boxes:
         draw.rectangle((x0 * width - 2, y0 * height - 2, x1 * width + 2, y1 * height + 2), fill=0)
-    return non_text.histogram()[255] <= ink * 0.055
+    return 'prose_like' if non_text.histogram()[255] <= ink * 0.055 else 'uncovered_ink'
+
+
+def text_only_candidate(rgb, boxes):
+    return classify_text_region(rgb, boxes) == 'prose_like'
 
 
 class PaddleBackend:
@@ -162,7 +178,8 @@ class PaddleBackend:
                     detections.append((box, polygon))
         response = {'detectedBoxes': [box for box, _ in detections]}
         if operation == 'classify':
-            response['textOnly'] = text_only_candidate(rgb, response['detectedBoxes'])
+            response['classificationReason'] = classify_text_region(rgb, response['detectedBoxes'])
+            response['textOnly'] = response['classificationReason'] == 'prose_like'
             if not response['textOnly']:
                 return {**response, 'blocks': []}
 

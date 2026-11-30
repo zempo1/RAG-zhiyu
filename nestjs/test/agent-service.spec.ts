@@ -63,6 +63,33 @@ describe("AgentService", () => {
     expect(result.sources[0].text).toBe("原文");
     expect(result.diagnostics.agent.status).toBe("ready");
   });
+  it("assesses evidence from each explicitly named page before deciding to read sequentially", async () => {
+    const question = "第5、6页的实验结论是什么？";
+    const session = { scope };
+    const hits = [5, 6].map(page => ({
+      ...evidence, evidenceId: "ev" + page, chunkId: page, location: { page }
+    }));
+    const retrieval: any = {
+      createScope: async () => scope, verify: async () => {}, open: async () => session,
+      searchPages: jest.fn().mockResolvedValue(hits),
+      pack: async (items: any[]) => ({ sources: items, tokens: 20, complete: true }),
+      context: () => "实验结论",
+    };
+    const llm: any = {
+      complete: jest.fn().mockResolvedValueOnce(JSON.stringify({
+        intent: "search", complexity: "simple", ambiguous: false, subQuestions: [question],
+      })).mockResolvedValueOnce(JSON.stringify({
+        supported: true, missing: [], conflicting: [],
+        subQuestions: [{ question, status: "supported", evidenceIds: ["ev5", "ev6"] }],
+      })),
+      invokeTools: jest.fn(),
+    };
+    const service = new AgentService(retrieval, llm, {} as any, { get: () => undefined } as any, {} as any);
+    const result = await service.prepare(question, 1, 2, {});
+    expect(retrieval.searchPages.mock.calls[0].slice(0, 3)).toEqual([session, [5, 6], question]);
+    expect(result.sources.map(s => s.location?.page)).toEqual([5, 6]);
+    expect(llm.invokeTools).not.toHaveBeenCalled();
+  });
   it("rejects extra fields before invoking a tool", async () => {
     const retrieval: any = {
       createScope: async () => scope,

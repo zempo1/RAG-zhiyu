@@ -338,10 +338,10 @@ test("background progress stays beside its answer without duplicate activity or 
     path: testInfo.outputPath("background-status-wide.png"),
     fullPage: true,
   });
-  await page.locator(".sidebar .collapse-trigger").click();
+  await page.locator(".document-sidebar .collapse-trigger").click();
   await page.locator(".workbench .collapse-btn").click();
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(page.locator(".sidebar")).toHaveCSS("width", "72px");
+  await expect(page.locator(".document-sidebar")).toHaveCSS("width", "72px");
   await expect(page.locator(".workbench")).toHaveCSS("width", "40px");
   await expect(status).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

@@ -26,6 +26,24 @@ describe("real document parsing", () => {
       "RAG knowledge document",
     );
   });
+  it("uses the gap between visible runs when scaled PDF spaces report an inflated width", async () => {
+    const pdf = new PDFDocument({ size: [600, 800], margin: 0 });
+    const chunks: Buffer[] = [];
+    const bytes = new Promise<Buffer>((resolve) => {
+      pdf.on("data", (part) => chunks.push(part));
+      pdf.on("end", () => resolve(Buffer.concat(chunks)));
+    });
+    pdf.scale(0.05).fontSize(220).text("Stored as", 1000, 1000, { lineBreak: false });
+    const x = 1000 + pdf.widthOfString("Stored as") + 55;
+    pdf.font("Courier").text("NADPH", x, 1000, { lineBreak: false });
+    pdf.font("Helvetica").text("Other column", x + 4000, 1000, { lineBreak: false });
+    pdf.end();
+    const parsed = await parser.parseStructured(await bytes, "scaled.pdf");
+    expect(parsed.blocks.map((b) => b.text)).toEqual(["Stored as NADPH", "Other column"]);
+    expect(
+      parsed.blocks[0].location.anchors?.map((a) => parsed.text.slice(a.start, a.end)),
+    ).toEqual(["Stored as", "NADPH"]);
+  });
   const chineseFont = "C:/Windows/Fonts/simhei.ttf";
   (existsSync(chineseFont) ? it : it.skip)(
     "extracts Chinese from a font-embedded PDF",

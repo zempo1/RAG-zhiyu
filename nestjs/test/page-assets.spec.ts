@@ -19,6 +19,19 @@ it("authorizes region images and validates region identifiers", async () => {
 });
 
 let dir: string, store: MemoryStore, assets: PageAssetsService;
+it("uses rebuilt geometry only for a single formula in the same authorized region", async () => {
+  const image = { versionId: 3, page: 1, profile, regionId: "b".repeat(24) };
+  const path = join(assets.directory({ userId: 1, documentId: 2, versionId: 3 }, profile), `1-${image.regionId}.json`);
+  const rect = [0.1, 0.2, 0.6, 0.3], block = { type: "formula", sourceBox: rect };
+  const save = (blocks: object[], version: number) => writeFile(path, JSON.stringify({ image, blocks, formulaGeometryVersion: version }));
+  await save([block], 4);
+  await expect(assets.formulaBounds(1, 2, image)).resolves.toEqual({ rect });
+  await expect(assets.formulaBounds(2, 2, image)).rejects.toMatchObject({ status: 404 });
+  await save([block, block], 4);
+  await expect(assets.formulaBounds(1, 2, image)).resolves.toEqual({ rect: null });
+  await save([block], 1);
+  await expect(assets.formulaBounds(1, 2, image)).resolves.toEqual({ rect: null });
+});
 const profile = "a".repeat(64);
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "page-assets-"));

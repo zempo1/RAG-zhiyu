@@ -1,4 +1,5 @@
 import type { Citation } from "./citations";
+import { proseCitations } from "./pdf-prose-citations";
 import type { RegionBox } from "../../documents/parsers/parsed-document";
 
 type Segment = NonNullable<Citation["sourceSegments"]>[number];
@@ -27,6 +28,7 @@ export function structuralPdfCitations<T extends Citation>(sources: T[]): T[] {
   for (const source of sources) {
     if (
       source.location?.table ||
+      source.sectionEvidence ||
       !/\.pdf$/i.test(source.filename) ||
       !source.location?.anchors?.length ||
       source.location.anchors.some((a) => a.kind !== "native")
@@ -51,7 +53,10 @@ export function structuralPdfCitations<T extends Citation>(sources: T[]): T[] {
   const replacement = new Map<T, T[]>(),
     consumed = new Set<T>();
   for (const native of buckets.values()) {
-    const grouped = group(native.flatMap((entry) => entry.slices));
+    const grouped = group(
+      native.flatMap((entry) => entry.slices),
+      native.some((entry) => !!entry.original.sourceSegments),
+    );
     if (!grouped) continue;
     replacement.set(native[0].original, grouped);
     native.slice(1).forEach((entry) => consumed.add(entry.original));
@@ -61,7 +66,7 @@ export function structuralPdfCitations<T extends Citation>(sources: T[]): T[] {
   );
 }
 
-function group<T extends Citation>(sources: T[]): T[] | undefined {
+function group<T extends Citation>(sources: T[], fromSnapshot: boolean): T[] | undefined {
   const items = new Map<string, Item>();
   for (const source of sources) {
     const location = source.location!;
@@ -212,6 +217,12 @@ function group<T extends Citation>(sources: T[]): T[] | undefined {
         ))
     );
   };
+  if (!hasNamedBlocks && !lines.some((line) => category.test(line.text.trim())))
+    return proseCitations(
+      sources,
+      lines.flatMap((line) => line.parts),
+      fromSnapshot,
+    );
   if (!lines.some(heading)) return;
   const groups: { title: string; lines: Line[] }[] = [];
   let active: Line[] = [],
