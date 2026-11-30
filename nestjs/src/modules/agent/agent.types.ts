@@ -26,6 +26,7 @@ export interface AgentOptions extends RetrievalOptions {
   graphEventPrefix?: string;
 }
 export interface AgentPlan {
+  targetDocumentIds?: number[];
   intent: "general" | "search" | "overview" | "compare";
   complexity: "simple" | "complex";
   subQuestions: string[];
