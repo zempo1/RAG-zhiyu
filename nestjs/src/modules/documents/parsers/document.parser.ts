@@ -208,7 +208,7 @@ export class DocumentParser {
         pageCache && context
           ? {
               ...context,
-              // A failed page is retried after other pages; only the final failure aborts the document.
+              // The page scheduler owns the bounded retry and can keep preparing other pages.
               failed: () => {},
               deferTransientRetry: true,
               analysisManifest: (manifest: string) => {
@@ -238,7 +238,7 @@ export class DocumentParser {
       try {
         // 保留原生文字，再逐页补充图片、扫描文字和图解。
         const content = await localRendering.run(() => page.getTextContent(), signal);
-        let previous: any;
+        let previousVisible: any;
         let pageText = "";
         const itemRanges: { start: number; end: number }[] = [];
         const viewport = page.getViewport({ scale: 1 });
@@ -246,25 +246,25 @@ export class DocumentParser {
         const sourcePositions = textPositions(content, viewport, { fontMetrics: true });
         for (const item of content.items as any[]) {
           if (!("str" in item)) continue;
-          // PDF.js 可能用一个宽空白 item 表示栏间距。
-          if (!item.str.trim() && item.width > Math.max(previous?.height || 10, item.height) * 2)
-            pageText += "\n\n";
-          // 根据文字纵向位置推断段落边界，减少 PDF 提取后所有内容粘成一段的问题。
+          // PDF.js may report synthetic spaces in unscaled text units. Only the
+          // positions of the two visible runs establish a paragraph or column gap.
+          const visible = !!item.str.trim();
           if (
-            previous &&
-            (Math.abs(previous.transform[5] - item.transform[5]) >
-              Math.max(previous.height, item.height) * 1.6 ||
-              (Math.abs(previous.transform[5] - item.transform[5]) <
-                Math.max(previous.height, item.height) &&
-                item.transform[4] - previous.transform[4] - previous.width >
-                  Math.max(previous.height, item.height) * 2))
+            visible &&
+            previousVisible &&
+            (Math.abs(previousVisible.transform[5] - item.transform[5]) >
+              Math.max(previousVisible.height, item.height) * 1.6 ||
+              (Math.abs(previousVisible.transform[5] - item.transform[5]) <
+                Math.max(previousVisible.height, item.height) &&
+                item.transform[4] - previousVisible.transform[4] - previousVisible.width >
+                  Math.max(previousVisible.height, item.height) * 2))
           )
             pageText += "\n\n";
           const itemStart = pageText.length;
           pageText += item.str;
           itemRanges.push({ start: itemStart, end: pageText.length });
           if (item.hasEOL) pageText += "\n";
-          previous = item;
+          if (visible) previousVisible = item;
         }
         const nativeAnchors: PdfSourceAnchor[] = itemRanges.flatMap((range, index) => {
           const position = sourcePositions[index];
@@ -292,6 +292,7 @@ export class DocumentParser {
           pdfjs.OPS,
           viewport,
           i,
+          positions,
         );
         const nativeBlocks = splitNativeTableBlocks(paragraphs, grids, positions, itemRanges);
         const entries: { order: number; block: ParsedDocument["blocks"][number] }[] =
@@ -312,7 +313,12 @@ export class DocumentParser {
                 )
               : [];
             for (const supplement of result.blocks) {
-              const labels = { ocr: "图片文字识别", table: "表格识别", figure: "模型生成的图解" };
+              const labels = {
+                ocr: "图片文字识别",
+                table: "表格识别",
+                figure: "模型生成的图解",
+                formula: "公式",
+              };
               const value = `[${labels[supplement.type]}]\n${supplement.text}`;
               const ref = supplement.regionImage;
               // Labels are generated metadata; only recognized body text has source geometry.
@@ -349,6 +355,7 @@ export class DocumentParser {
                     start: 0,
                     end: value.length,
                     contentType: supplement.type,
+                    ...(supplement.formula ? { formula: supplement.formula } : {}),
                     pageImage: result.image,
                     regionImage: ref,
                     relatedParagraphs: related,
@@ -428,16 +435,26 @@ export class DocumentParser {
             analysisManifest: pageManifests.get(number),
           }),
           signal,
-          async (page, hit) => {
+          async (page, hit, pageNumber) => {
             finished++;
             if (hit) {
               pageCacheHits++;
+              this.logger.log(JSON.stringify({
+                event: "pdf-page-cache-hit", taskId: original?.taskId, documentId: original?.documentId,
+                versionId: original?.versionId, attempt: original?.attempt,
+                page: pageNumber, regions: page.regions,
+              }));
               prepared++;
               regionTotal += page.regions;
               regionDone += page.regions;
             }
             await report();
           },
+          (page, error, waitedMs) => this.logger.warn(JSON.stringify({
+            event: "pdf-page-retry", taskId: original?.taskId, attempt: original?.attempt,
+            documentId: original?.documentId, versionId: original?.versionId, page,
+            waitedMs, errorType: error instanceof Error ? error.name : typeof error,
+          })),
         )) {
           await check();
           const current = result.document;

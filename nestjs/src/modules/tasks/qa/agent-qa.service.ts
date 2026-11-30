@@ -2,6 +2,7 @@
 import { Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { randomUUID } from "node:crypto";
+import { isTransientRequestError } from "../../../common/transient-request";
 import { Store, Row, now } from "../../../persistence/store";
 import { ApiError } from "../../../common/api-error";
 import { HistoryService } from "../../history/history.service";
@@ -348,6 +349,17 @@ export class AgentQaTasksService {
         !(error instanceof AgentExecutionRevoked) &&
         !(error instanceof ApiError && error.getStatus() < 500);
       const retrying = background && retryable && attempt < 3;
+      let failure = "问答执行未完成，可查看执行过程或稍后重试";
+      if (error instanceof AgentExecutionRevoked) failure = error.message;
+      else if (task.stage === "plan") {
+        const status = Number(error?.status);
+        if (status === 401 || status === 403)
+          failure = "问题规划失败：请检查 Agent 模型的密钥和访问权限。";
+        else if (status === 429) failure = "问题规划失败：模型服务限流，请稍后重试并检查额度。";
+        else if (isTransientRequestError(error))
+          failure = "问题规划失败：模型服务暂时不可用，请稍后重试。";
+        else failure = "问题规划未完成，尚未开始检索文档，请重试。";
+      }
       let messageId = chat ? task.payload.messageId : null;
       if (chat && !retrying)
         messageId = (
@@ -355,7 +367,7 @@ export class AgentQaTasksService {
             id: messageId,
             chatId: chat.id,
             role: "assistant",
-            content: partial?.answer || "回答未完成，请重试。",
+            content: partial?.answer || failure,
             citations: partial?.citations || [],
             generationStatus: "interrupted",
             retrievalRunId: task.payload.retrievalRunId || null,
@@ -371,10 +383,7 @@ export class AgentQaTasksService {
         stage: retrying ? "retrying" : "failed",
         executionToken: null,
         retryable: retryable ? 1 : 0,
-        error:
-          error instanceof AgentExecutionRevoked
-            ? error.message
-            : "问答执行未完成，可查看执行过程或稍后重试",
+        error: failure,
         updatedAt: now(),
         payload: {
           ...payload,

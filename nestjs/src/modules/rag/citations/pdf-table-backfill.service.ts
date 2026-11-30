@@ -69,14 +69,16 @@ export class PdfTableBackfillService {
               try {
                 const content = await page.getTextContent(),
                   viewport = page.getViewport({ scale: 1 });
+                const texts = textPositions(content, viewport);
                 pages.set(number, {
                   tables: detectPdfTableGrids(
                     await page.getOperatorList(),
                     pdfjs.OPS,
                     viewport,
                     number,
+                    texts,
                   ),
-                  texts: textPositions(content, viewport),
+                  texts,
                 });
               } finally {
                 page.cleanup();
@@ -169,7 +171,12 @@ export class PdfTableBackfillService {
                       (b[0] + b[2]) / 2 >= table.bbox[0] &&
                       (b[0] + b[2]) / 2 <= table.bbox[2] &&
                       (b[1] + b[3]) / 2 >= table.bbox[1] &&
-                      (b[1] + b[3]) / 2 <= table.bbox[3],
+                      (b[1] + b[3]) / 2 <= table.bbox[3] ||
+                      table.titleBox &&
+                      (b[0] + b[2]) / 2 >= table.titleBox[0] - 0.003 &&
+                      (b[0] + b[2]) / 2 <= table.titleBox[2] + 0.003 &&
+                      (b[1] + b[3]) / 2 >= table.titleBox[1] - 0.003 &&
+                      (b[1] + b[3]) / 2 <= table.titleBox[3] + 0.003,
                   ),
               ),
             )

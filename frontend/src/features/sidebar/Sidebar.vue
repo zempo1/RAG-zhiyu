@@ -1,5 +1,5 @@
 <template>
-  <aside class="sidebar" :class="{ collapsed: isCollapsed }">
+  <aside class="document-sidebar" :class="{ collapsed: isCollapsed }">
     <div class="sidebar-header">
       <div class="header-top">
         <div class="collapse-trigger" @click="toggleSidebar">

@@ -324,6 +324,8 @@ export class AgentTools {
       visible.pop();
       more.complete = false;
     }
-    return { output: JSON.stringify({ evidence: visible, ...more }), evidence: retained };
+    // The tool-message preview and the grounded answer have separate budgets.
+    // Preserve every ranked search hit for assessment and final context packing.
+    return { output: JSON.stringify({ evidence: visible, ...more }), evidence: call.name.includes("search") ? evidence : retained };
   }
 }

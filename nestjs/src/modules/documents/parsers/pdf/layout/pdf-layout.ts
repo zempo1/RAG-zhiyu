@@ -12,14 +12,19 @@ export interface PdfRegion {
   bbox: RegionBox;
   kind: "region" | "scan" | "fallback";
   reason?: string;
+  routeReason?: string;
   context: string;
   textIndexes: number[];
   scaleLimit?: number;
   rasterOnly?: boolean;
+  /** Placement of exactly one PDF image object, before caption expansion. */
+  imageObjectBox?: RegionBox;
   recognition?: "ocr" | "vision" | "classify";
   analysisProfile?: string;
   /** Semantic tables retain their own bounds instead of absorbing nearby paragraphs. */
   table?: boolean;
+  /** Layout model identified a displayed equation. */
+  formula?: boolean;
   /** Geometry fragments clipped around semantic tables must not grow back over them. */
   bounded?: boolean;
   /** Deterministic Markdown assembled only from PDF text items inside this table. */
@@ -86,6 +91,81 @@ const union = (a: RegionBox, b: RegionBox): RegionBox => [
 const near = (a: RegionBox, b: RegionBox, gap: number) =>
   a[0] <= b[2] + gap && b[0] <= a[2] + gap && a[1] <= b[3] + gap && b[1] <= a[3] + gap;
 const clamp = (b: RegionBox): RegionBox => b.map((v) => Math.max(0, Math.min(1, v))) as RegionBox;
+
+/** Reassemble nearby native PDF items before ranking text for a visual embedding. */
+export function rankedRegionContext(texts: TextPosition[], box: RegionBox) {
+  const rows: { bbox: RegionBox; text: string; indexes: number[] }[] = [];
+  const nearby = texts.filter(
+    (t) => t.text.trim() && t.bbox[1] <= box[3] + 0.12 && t.bbox[3] >= box[1] - 0.12,
+  );
+  // Build lines before the column filter, so a sentence extending past the crop stays intact.
+  const bands: TextPosition[][] = [];
+  for (const item of nearby.sort((a, b) => a.bbox[1] - b.bbox[1])) {
+    const band = bands.at(-1);
+    const first = band?.[0].bbox;
+    if (first && item.bbox[1] < first[3] - (first[3] - first[1]) * 0.25) band!.push(item);
+    else bands.push([item]);
+  }
+  for (const band of bands) {
+    let row: (typeof rows)[number] | undefined;
+    for (const item of band.sort((a, b) => a.bbox[0] - b.bbox[0] || a.index - b.index)) {
+      const gap = row ? item.bbox[0] - row.bbox[2] : Infinity;
+      if (!row || gap > 0.045) {
+        row = { bbox: item.bbox, text: item.text.trim(), indexes: [item.index] };
+        rows.push(row);
+      } else {
+        const spaced =
+          gap > 0.002 && /[a-z0-9]$/i.test(row.text) && /^[a-z0-9]/i.test(item.text.trim());
+        row.text += (spaced ? " " : "") + item.text.trim();
+        row.bbox = union(row.bbox, item.bbox);
+        row.indexes.push(item.index);
+      }
+    }
+  }
+  const inColumn = rows.filter((r) => {
+    const overlap = Math.min(r.bbox[2], box[2]) - Math.max(r.bbox[0], box[0]);
+    return overlap >= 0.5 * Math.max(0.001, Math.min(r.bbox[2] - r.bbox[0], box[2] - box[0]));
+  });
+  const heading = (s: string) =>
+    /^(?:第.{1,12}[章节讲]|[一二三四五六七八九十]+[、.]|\d+[.、]|[图表]\s*\d)|[：:]$/.test(s);
+  const ended = /[。！？.!?；;：:]$/;
+  const sentences: typeof rows = [];
+  for (const row of inColumn) {
+    const prior = sentences.at(-1);
+    if (
+      prior &&
+      !ended.test(prior.text) &&
+      !heading(prior.text) &&
+      !heading(row.text) &&
+      row.bbox[1] >= prior.bbox[3] - 0.002 &&
+      row.bbox[1] - prior.bbox[3] < 0.013 &&
+      (row.bbox[2] - row.bbox[0] > 0.18 || /[，,]$/.test(prior.text)) &&
+      Math.min(row.bbox[2], prior.bbox[2]) > Math.max(row.bbox[0], prior.bbox[0])
+    ) {
+      prior.text +=
+        (/[a-z0-9]$/i.test(prior.text) && /^[a-z0-9]/i.test(row.text) ? " " : "") + row.text;
+      prior.bbox = union(prior.bbox, row.bbox);
+      prior.indexes.push(...row.indexes);
+    } else sentences.push(row);
+  }
+  const score = (r: (typeof rows)[number]) =>
+    Math.max(0, box[1] - r.bbox[3], r.bbox[1] - box[3]) -
+    (heading(r.text) && r.bbox[3] <= box[1] + 0.01 ? 0.025 : 0) -
+    (ended.test(r.text) ? 0.003 : 0);
+  let available = 4000;
+  const ranked = sentences
+    .sort((a, b) => score(a) - score(b) || a.bbox[1] - b.bbox[1])
+    .filter((row) => {
+      if (row.text.length > available) return false;
+      available -= row.text.length + 1;
+      return true;
+    })
+    .slice(0, 8);
+  return {
+    context: ranked.map((r) => r.text).join("\n"),
+    textIndexes: ranked.flatMap((r) => r.indexes),
+  };
+}
 const imageNames = [
   "paintImageXObject",
   "paintInlineImageXObject",
@@ -459,27 +539,14 @@ export async function locateRegions(
     }
     bbox = clamp([bbox[0] - 0.005, bbox[1] - 0.005, bbox[2] + 0.005, bbox[3] + 0.005]);
     if (area(bbox) > 0.85) return full("fallback", "图形区域覆盖整页，无法安全分离");
-    const nearby = texts.filter((t) => {
-      if (!t.text.trim()) return false;
-      const overlap = Math.min(bbox[2], t.bbox[2]) - Math.max(bbox[0], t.bbox[0]);
-      return (
-        overlap > 0 &&
-        overlap / Math.max(0.001, t.bbox[2] - t.bbox[0]) >= 0.5 &&
-        t.bbox[1] <= bbox[3] + 0.12 &&
-        t.bbox[3] >= bbox[1] - 0.12
-      );
-    });
     result.push({
       inkBox: b,
+      ...(candidate.rasterOnly && candidate.count === 1 ? { imageObjectBox: b } : {}),
       bbox,
       kind: "region",
       scaleLimit: candidate.scaleLimit,
       rasterOnly: candidate.rasterOnly,
-      context: nearby
-        .map((t) => t.text)
-        .join("\n")
-        .slice(0, 4000),
-      textIndexes: nearby.map((t) => t.index),
+      ...rankedRegionContext(texts, b),
     });
   }
   return result.sort((a, b) => a.bbox[1] - b.bbox[1] || a.bbox[0] - b.bbox[0]);

@@ -726,6 +726,7 @@ onBeforeUnmount(() => {
   margin-top: 12px;
   color: light-dark(#46566d, #7b8497);
   font-size: 12px;
+  cursor: pointer;
 }
 .retrieved-sources button {
   display: block;

@@ -47,11 +47,19 @@ docker run --rm -p 127.0.0.1:8091:8091 -v "$PWD/models:/models:ro" pdf-analysis
 
 - `GET /health` → `{ready:boolean,manifest:string,models:{schema,versions,models,files}}`。manifest 由规范化权重清单和服务算法版本共同生成 SHA-256，Node 缓存可直接使用；files 为每个模型文件的 SHA-256。
 - `POST /v1/layout` 接收 multipart `file`（PNG/JPEG/WEBP 单帧图像），可选 `request_id` 或 `X-Request-ID`。返回 `{regions:[{kind,bbox,score}],manifest}`。旧客户端的 `precision=standard` 仍可用。
-- `POST /v1/ocr` 接收相同的 `file`，返回 `{blocks:[{text,bbox,score}],detectedBoxes:[bbox],manifest}`。对内容类型不明确的位图，可带 `classify=true`。服务利用文字框、行列分布、连续线条及框外前景判断能否按文字处理。结果附 `textOnly`，判定为 false 时 `blocks` 为空。文字识别复用同一次检测的框，`detectedBoxes` 也包含检测成功但识别缺失的行，可用于后续质量检查。
+- `POST /v1/ocr` 接收相同的 `file`，返回 `{blocks:[{text,bbox,score}],detectedBoxes:[bbox],manifest}`。对内容类型不明确的位图，可带 `classify=true`。服务利用文字框、重复列对齐、连续线条及框外前景判断能否按文字处理。结果附 `textOnly` 和 `classificationReason`，判定为 false 时 `blocks` 为空。文字识别复用同一次检测的框，`detectedBoxes` 也包含检测成功但识别缺失的行，可用于后续质量检查。
 
 响应 `X-Request-ID` 回显请求标识。bbox 均为相对于整张输入图像的 `[x0,y0,x1,y1]`，范围 `[0,1]`。布局种类为 text/title/table/figure/caption/decoration/unknown；脚注、页眉页脚保守保留为 text，公式编号保留为 caption。拒绝路径、URL、额外字段、重复 multipart 字段。服务不执行视觉大模型调用。
 
 页码分类仅在页边的小区域作为装饰；正文中的数字仍按文字保留。服务算法版本变动也会改变运行指纹，避免沿用旧的类别映射缓存。权重锁文件保持只描述模型本身。
+
+## 查看索引 Worker 日志
+
+- `pdf-page-route` 记录页面分流、版面检测耗时和各区域的页内坐标、初始路由。
+- `pdf-region` 记录实际路由、缓存命中、OCR 检测与识别框数、补读次数和输出类型。`pdf-region-escalated` 与 `ocr-quality-fallback` 对应整区转视觉和局部补读。
+- `pdf-vision-output-invalid` 带任务号、页码、区域号、请求号、格式修复标记、异常字段及收到的类型。`pdf-page-retry` 记录单页补跑和排队时间。补跑与首轮解析共用页面并发，后续还有新页时保留一个首轮处理名额。`pdf-vision-request` 单独记录本次请求的排队时间、时限与超时标记。
+
+本地分类规则单独给分类缓存版本号，更新时重算依赖旧分类结果的区域。日志字段只记录识别状态、几何和校验信息。
 
 默认请求体上限 40 MiB（含 chunked 流式计数）、图像 8 MP 加 20,000 像素的尺寸向上取整余量、最长边 4096；最多一个执行中推理、4 个排队任务及有界上传请求。推理硬时限 60 秒，请求总时限 90 秒（包含上传和排队）；队列满返回 503，大小超限返回 413，推理超时返回 504。客户端断开取消请求；执行中的取消、超时或模型进程异常会终止该子进程，以有上限的 join/kill 回收后重建预热，旧 native 调用不会占住推理槽。若 OS 无法杀死进程则服务失败关闭，不生成更多模型进程。
 

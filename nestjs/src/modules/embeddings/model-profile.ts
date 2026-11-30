@@ -11,6 +11,8 @@ import {
 } from "../model-settings/runtime/model-runtime";
 import { ApiError } from "../../common/api-error";
 
+export const SEMANTIC_CHUNKING_VERSION = "semantic-v2";
+
 export interface ModelProfile {
   provider: ModelProvider;
   baseUrl?: string;
@@ -57,12 +59,9 @@ export function currentModelProfile(config: ConfigService): ModelProfile {
       revision: config.get("EMBEDDING_REVISION") || "api-v1",
       tokenizer: config.get("EMBEDDING_TOKENIZER") || "estimate:utf8-v1",
       tokenizerDigest: tokenizerDigest(config.get("EMBEDDING_TOKENIZER") || ""),
-      chunkingVersion: "tokens-v1",
+      chunkingVersion: SEMANTIC_CHUNKING_VERSION,
     };
-  const provider =
-    config.get("EMBEDDING_PROVIDER") ||
-    (config.get("STORAGE_DRIVER") === "memory" ? "local" : "dashscope");
-  if (provider === "local")
+  if (binding.provider === "local")
     return {
       ...legacyModelProfile(),
       model: config.get("LEGACY_EMBEDDING_MODEL") || LEGACY_MODEL,
@@ -71,16 +70,18 @@ export function currentModelProfile(config: ConfigService): ModelProfile {
         config.get("STORAGE_DRIVER") === "memory"
           ? "test:unicode-v1"
           : config.get("EMBEDDING_TOKENIZER") || LEGACY_MODEL,
-      chunkingVersion: "tokens-v1",
+      chunkingVersion: SEMANTIC_CHUNKING_VERSION,
     };
   return {
-    provider: "dashscope",
-    model: config.get("EMBEDDING_MODEL") || "qwen3.7-text-embedding-flash",
+    provider: binding.provider,
+    ...(binding.provider === "siliconflow" ? { baseUrl: binding.baseUrl } : {}),
+    sendDimensions: binding.sendDimensions,
+    model: binding.model,
     revision: config.get("EMBEDDING_REVISION") || "api-v1",
-    dimensions: Number(config.get("EMBEDDING_DIMENSIONS") || 1024),
+    dimensions: binding.dimensions!,
     tokenizer: config.get("EMBEDDING_TOKENIZER") || "estimate:utf8-v1",
     tokenizerDigest: tokenizerDigest(config.get("EMBEDDING_TOKENIZER") || ""),
-    chunkingVersion: "tokens-v1",
+    chunkingVersion: SEMANTIC_CHUNKING_VERSION,
   };
 }
 export function profileFingerprint(profile: ModelProfile): string {
@@ -96,6 +97,9 @@ export function profileFingerprint(profile: ModelProfile): string {
 
 export function assertEmbeddingCompatible(profile: ModelProfile, config: ConfigService) {
   const active = currentModels()?.bindings.embedding;
+  const binding = active || environmentBindings(config).embedding;
+  if (binding.provider === "siliconflow" && profile.provider === "dashscope" && !profile.baseUrl)
+    throw new ApiError(409, "向量模型已变更，请重建索引");
   if (!active || (!active.custom && !profile.baseUrl)) return;
   const current = currentModelProfile(config);
   const identity = (p: ModelProfile) =>
@@ -108,7 +112,7 @@ export function assertEmbeddingCompatible(profile: ModelProfile, config: ConfigS
       p.revision,
       p.dimensions,
       p.tokenizer,
-      p.chunkingVersion,
+      // Chunking describes stored evidence. It does not change the embedding space.
     ]);
   if (identity(profile) !== identity(current))
     throw new ApiError(409, "向量模型已变更，请重建索引");

@@ -65,8 +65,29 @@ async function openAnswer(page: Page, content = comparison) {
   );
   await page.goto("/");
   await page.getByText("表格排版验证", { exact: true }).click();
-  await expect(page.locator(".message-row.assistant table")).toBeVisible();
+  await expect(page.locator(".message-row.assistant")).toBeVisible();
 }
+
+test("公式显示上下标和箭头，引用可点击，代码保留原样", async ({ page }) => {
+  await openAnswer(page, comparison + "\n\n原文公式 $2H_2O \\xrightarrow{光子} O_2$ [1]\n\n`$x^2$`");
+  const answer = page.locator(".message-row.assistant");
+  await expect(answer.locator(".katex-html")).toBeVisible();
+  await expect(answer.locator("math msub").first()).toBeAttached();
+  await expect(answer.locator("code")).toHaveText("$x^2$");
+  await answer.locator(".katex").locator("..").locator('[data-citation="1"]').click();
+  await expect(page.getByRole("region", { name: "文档阅读器" })).toBeVisible();
+});
+
+test("水裂解的整行公式渲染光子标注、电荷和放气箭头", async ({ page }) => {
+  const equation = String.raw`2\mathrm{H_{2}O} \overset{\text{光子}}{\rightarrow} 4\mathrm{e}^{-} + \mathrm{O_{2}}\uparrow + 4\mathrm{H}^{+}`;
+  await openAnswer(page, "水裂解的反应式如下[1]：\n\n$$\n" + equation + "\n$$");
+  const display = page.locator(".message-row.assistant .katex-display");
+  await expect(display.locator(".katex-html")).toBeVisible();
+  await expect(display.locator("math annotation")).toHaveText(equation);
+  await expect(display.locator("math mover")).toContainText("光子");
+  await expect(display.locator("math msup")).toHaveCount(2);
+  await expect(display.locator("math mo").filter({ hasText: "↑" })).toBeAttached();
+});
 
 test("对比回答有完整列宽、单元格留白和行分隔，表内引用仍可打开原文", async ({ page }) => {
   await page.setViewportSize({ width: 1242, height: 800 });

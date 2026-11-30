@@ -116,6 +116,19 @@ export class DocumentAssetsController {
     response.send(bytes);
   }
 
+  @Get("documents/:id/versions/:versionId/pages/:page/regions/:regionId/formula-bounds")
+  @Header("Cache-Control", "private, no-store")
+  formulaBounds(
+    @Param("id", IdPipe) id: number,
+    @Param("versionId", IdPipe) versionId: number,
+    @Param("page", IdPipe) page: number,
+    @Param("regionId") regionId: string,
+    @Query("profile") profile: string,
+    @UserId() user: number,
+  ) {
+    return this.assets.formulaBounds(user, id, { versionId, page, profile, regionId });
+  }
+
   @Get("documents/:id/versions/:versionId/citation-context")
   @Header("Cache-Control", "private, no-store")
   citationContext(

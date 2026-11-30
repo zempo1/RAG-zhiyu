@@ -102,6 +102,14 @@ export function graphDraft(
   const values = Object.fromEntries(businessFields.map((field) => [field, state[field]]));
   return {
     ...(structuredClone({ ...state.input, ...values, plan: state.planning }) as AgentSnapshot),
+    ...(state.planning?.targetDocumentIds?.length && {
+      scope: {
+        ...state.input.scope,
+        documents: state.input.scope.documents.filter((d) =>
+          state.planning!.targetDocumentIds!.includes(d.documentId),
+        ),
+      },
+    }),
     phase,
     budget: options.graphRun!.budget,
     repairUsed: options.graphRun!.repairUsed,

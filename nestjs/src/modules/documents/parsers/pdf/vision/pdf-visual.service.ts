@@ -1,5 +1,6 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
+import sharp from "sharp";
 import { modelBinding } from "../../../../model-settings/runtime/model-runtime";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
@@ -7,7 +8,7 @@ import { join } from "node:path";
 import { LlmService } from "../../../../llm/llm.service";
 import { ModelOutputError, ModelAttemptEvent } from "../../../../llm/llm.types";
 import { PageAssetsService, ParseScope } from "../../../originals/page-assets.service";
-import { ContentType, PageImageRef, RegionImageRef } from "../../parsed-document";
+import { ContentType, PageImageRef, RegionImageRef, PdfFormula } from "../../parsed-document";
 import { PdfRegion } from "../layout/pdf-layout";
 import { localRendering, visionPool } from "./vision-scheduler";
 import { VisionScheduler } from "./vision-scheduler";
@@ -27,7 +28,13 @@ import {
 import { locateAdaptiveRegions } from "../layout/adaptive-layout";
 import { RegionBox } from "../../parsed-document";
 import {
+  decodeVisualBlocks,
   deduplicateVisualBlocks,
+  FORMULA_FIELDS,
+  FORMULA_VERIFICATION_PROMPT,
+  verifiedFormula,
+  uncertainFormula,
+  looksLikeFormula,
   markPdfFailure,
   ocrCoverage,
   parseVisualBlocks,
@@ -36,7 +43,8 @@ import {
 } from "./vision-output";
 import { isTransientRequestError } from "../../../../../common/transient-request";
 import { setTimeout as pause } from "node:timers/promises";
-import { ParsedPageCache } from "../cache/parsed-page-cache";
+import { type CachedPage, hasUncertainFormula, ParsedPageCache } from "../cache/parsed-page-cache";
+import { agreeReaction, parseReaction, REACTION_PROMPT } from "./reaction";
 const imagePools = new Map<number, VisionScheduler>();
 const fallbackImageSlot = new VisionScheduler(1);
 const sessionFlights = new WeakMap<object, Map<string, Promise<any>>>();
@@ -50,9 +58,14 @@ function flightsFor(scope: ParseContext) {
   return flights;
 }
 const sha256 = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
+const reactionReadVersion = sha256("literal-species-v2:" + REACTION_PROMPT);
+const routingVersion = "ocr-repeated-columns-v2";
 export interface VisualBlock {
   type: Exclude<ContentType, "native">;
   text: string;
+  formula?: PdfFormula;
+  /** Formula position within the recognition input, independent of the page. */
+  formulaBox?: RegionBox;
   regionImage?: RegionImageRef;
   contextText?: string;
   textIndexes?: number[];
@@ -60,17 +73,24 @@ export interface VisualBlock {
   sourceBox?: RegionBox;
   anchorKind?: "ocr" | "region";
 }
+function describesEquation(block: VisualBlock) {
+  if (block.type === "formula") return true;
+  return (block.type === "figure" || block.type === "ocr") &&
+    (/公式|方程式|反应式|算式|\b(?:equation|formula)\b/i.test(block.text) ||
+     (/[₀-₉⁺⁻_^]/u.test(block.text) && /[+=⇌→]/u.test(block.text)));
+}
 export interface VisualPage {
   image?: PageImageRef;
   blocks: VisualBlock[];
   stats?: { textPages: number; regions: number; scanPages: number; fallbackPages: number };
 }
 export interface ParseContext extends ParseScope {
+  layoutRoute?: (route: string) => void;
   analysisManifest?: (manifest: string) => void;
   deferTransientRetry?: boolean;
   taskId?: number;
   attempt?: number;
-  modelAttempt?: (event: ModelAttemptEvent) => Promise<void>;
+  modelAttempt?: (event: ModelAttemptEvent, verification?: boolean) => Promise<void>;
   sourceHash?: string;
   progress?: (counts: {
     pages: number;
@@ -118,29 +138,73 @@ export class PdfVisualService {
 
   async parsedPages(scope: ParseContext): Promise<ParsedPageCache | undefined> {
     if (!this.config.get("PAGE_ASSETS_DIR") || !scope.sourceHash) return;
-    const identity = sha256(
-      JSON.stringify({
-        parser: "parsed-pages-v2",
-        source: scope.sourceHash,
-        profile: this.profile(),
-        analysisUrl: this.config.get("PDF_ANALYSIS_URL") || "http://127.0.0.1:8091",
-      }),
+    const source = {
+      source: scope.sourceHash,
+      profile: this.profile(),
+      analysisUrl: this.config.get("PDF_ANALYSIS_URL") || "http://127.0.0.1:8091",
+    };
+    const directory = (version: object) =>
+      this.assets.directory(scope, sha256(JSON.stringify({ ...version, ...source })));
+    const assetPath: ConstructorParameters<typeof ParsedPageCache>[1] = async (ref) => {
+      if (
+        ref.versionId !== scope.versionId ||
+        !Number.isSafeInteger(ref.page) ||
+        ref.page < 1 ||
+        !/^[a-f0-9]{64}$/.test(ref.profile) ||
+        ("regionId" in ref && !/^[a-f0-9]{24}$/.test(ref.regionId))
+      )
+        return;
+      const file = "regionId" in ref ? `${ref.page}-${ref.regionId}.png` : `${ref.page}.png`;
+      return join(this.assets.directory(scope, ref.profile), file);
+    };
+    const validateManifest = async (manifest: string) =>
+      (await analysisHealth(this.analysis, scope)).manifest === manifest;
+    const validatePreviousRouting = async (page: CachedPage) => {
+      if (!page.regions) return true;
+      const refs = new Map(page.document.blocks.flatMap(({ location }) => {
+        const ref = location.regionImage;
+        return ref ? [[ref.regionId, ref] as const] : [];
+      }));
+      // A route with no surviving blocks has no saved reference to identify it.
+      if (refs.size < page.regions) return false;
+      for (const ref of refs.values()) {
+        const path = await assetPath(ref);
+        if (!path) return false;
+        try {
+          const region = JSON.parse(await readFile(path.slice(0, -4) + ".json", "utf8"));
+          if (!["ocr", "vision", "classify"].includes(region.recognition) ||
+              (region.recognition === "classify" && region.routingVersion !== routingVersion))
+            return false;
+        } catch (error: any) {
+          if (error.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
+          return false;
+        }
+      }
+      return true;
+    };
+    const legacy = new ParsedPageCache(
+      directory({ parser: "parsed-pages-v6-formula-object-bounds" }),
+      assetPath,
+      validateManifest,
+    );
+    const previous = new ParsedPageCache(
+      directory({ parser: "parsed-pages-v7-reaction-evidence", reactionReadVersion }),
+      assetPath,
+      validateManifest,
     );
     return new ParsedPageCache(
-      this.assets.directory(scope, identity),
-      async (ref) => {
-        if (
-          ref.versionId !== scope.versionId ||
-          !Number.isSafeInteger(ref.page) ||
-          ref.page < 1 ||
-          !/^[a-f0-9]{64}$/.test(ref.profile) ||
-          ("regionId" in ref && !/^[a-f0-9]{24}$/.test(ref.regionId))
-        )
-          return;
-        const file = "regionId" in ref ? `${ref.page}-${ref.regionId}.png` : `${ref.page}.png`;
-        return join(this.assets.directory(scope, ref.profile), file);
+      directory({ parser: "parsed-pages-v9-native-table-rows" }),
+      assetPath,
+      validateManifest,
+      async (page) => {
+        const currentReaction = await previous.read(page);
+        if (currentReaction && await validatePreviousRouting(currentReaction)) return currentReaction;
+        // v6 used the same layout and anchors. Re-run only the affected evidence.
+        const hit = await legacy.read(page);
+        if (hit && !hasUncertainFormula(hit) && await validatePreviousRouting(hit)) return hit;
       },
-      async (manifest) => (await analysisHealth(this.analysis, scope)).manifest === manifest,
+      reactionReadVersion,
+      { version: routingVersion, validatePrevious: validatePreviousRouting },
     );
   }
 
@@ -148,8 +212,8 @@ export class PdfVisualService {
     return createHash("sha256")
       .update(
         JSON.stringify({
-          parser: "pdf-adaptive-v2-native-tables",
-          prompt: PDF_VISION_PROMPT,
+          parser: "pdf-adaptive-v3-verified-formulas",
+          prompt: [PDF_VISION_PROMPT, FORMULA_FIELDS, FORMULA_VERIFICATION_PROMPT],
           scale: 2,
           maxPixels: 8000000,
           model: modelBinding(this.config, "vision").model,
@@ -186,15 +250,23 @@ export class PdfVisualService {
     await scope.guard?.();
     scope.beforeRequest?.();
     await scope.stage?.("layout", page.pageNumber, document.numPages);
+    let layoutRoute: string | undefined;
     const regions = await locateAdaptiveRegions(
       document,
       page,
       native,
       content || (await localRendering.run(() => page.getTextContent(), scope.signal)),
-      scope,
+      { ...scope, layoutRoute: (route) => { layoutRoute = route; } },
       this.analysis,
     );
     const layoutMs = Date.now() - started;
+    this.logger.log(JSON.stringify({
+      event: "pdf-page-route", taskId: scope.taskId, documentId: scope.documentId,
+      versionId: scope.versionId, attempt: scope.attempt, page: page.pageNumber, layoutRoute, layoutMs,
+      nativeCharacters: native.trim().length,
+      regions: regions.map((r, index) => ({ region: index + 1, bbox: r.bbox, kind: r.kind,
+        route: r.recognition, reason: r.routeReason ?? r.reason })),
+    }));
     await scope.discovered?.(regions.length);
     const profile = this.profile(
       sha256(
@@ -272,12 +344,13 @@ export class PdfVisualService {
     await rename(temp, path);
   }
 
-  private async sharedRecognition<T>(
+  private async sharedRecognition(
     path: string,
     scope: ParseContext,
-    produce: () => Promise<T>,
-    validate: (raw: unknown) => T,
-  ): Promise<T> {
+    produce: () => Promise<VisualBlock[]>,
+    validate: (raw: unknown) => VisualBlock[],
+    previousPath?: string,
+  ): Promise<VisualBlock[]> {
     await scope.guard?.();
     scope.signal?.throwIfAborted();
     try {
@@ -301,10 +374,28 @@ export class PdfVisualService {
     let flight = recognitionFlights.get(path);
     if (!flight) {
       flight = (async () => {
-        const value = await produce();
+        let previous: VisualBlock[] | undefined;
+        if (previousPath) {
+          try {
+            const cached = validate(JSON.parse(await readFile(previousPath, "utf8")));
+            if (!cached.some((block) => block.type === "formula" && block.formula?.status !== "verified"))
+              previous = cached;
+          } catch (error: any) {
+            if (
+              error.code !== "ENOENT" &&
+              !(error instanceof SyntaxError || error instanceof VisionOutputError)
+            )
+              throw error;
+          }
+        }
+        const value = previous ?? (await produce());
         await scope.guard?.();
         scope.signal?.throwIfAborted();
         await this.publish(path, JSON.stringify(value));
+        if (previous)
+          this.logger.log(JSON.stringify({
+            event: "pdf-recognition-cache", recognition: "vision", cacheHit: true, previousProfile: true,
+          }));
         return value;
       })();
       recognitionFlights.set(path, flight);
@@ -332,7 +423,7 @@ export class PdfVisualService {
       join(
         directory,
         "ocr-" +
-          sha256(JSON.stringify({ image: imageHash, manifest: ocrManifest, classify })) +
+          sha256(JSON.stringify({ image: imageHash, manifest: ocrManifest, classify, ...(classify && { routingVersion }) })) +
           ".json",
       );
     await scope.guard?.();
@@ -410,14 +501,27 @@ export class PdfVisualService {
     return result;
   }
 
+  private vision(bytes: Buffer, region: PdfRegion, page: number, index: number, scope: ParseContext, verification?: boolean): Promise<VisualBlock[]>;
+  private vision(bytes: Buffer, region: PdfRegion, page: number, index: number, scope: ParseContext, verification: "reaction"): Promise<ReturnType<typeof parseReaction>>;
   private async vision(
     bytes: Buffer,
     region: PdfRegion,
     page: number,
     index: number,
     scope: ParseContext,
-  ): Promise<VisualBlock[]> {
+    verification: boolean | "reaction" = false,
+  ): Promise<VisualBlock[] | ReturnType<typeof parseReaction>> {
     const pool = visionPool(this.concurrency);
+    // Some vision endpoints reject narrow equation strips. Resize without padding
+    // so all normalized coordinates still refer to the original PDF crop.
+    const pngHeader = bytes.length >= 24 && bytes.readUInt32BE(0) === 0x89504e47 && bytes.toString("ascii", 12, 16) === "IHDR";
+    const width = pngHeader ? bytes.readUInt32BE(16) : 0;
+    const height = pngHeader ? bytes.readUInt32BE(20) : 0;
+    if (width && height && Math.min(width, height) < 32) {
+      const scale = Math.min(32 / Math.min(width, height), 4096 / Math.max(width, height));
+      bytes = await sharp(bytes).resize(Math.max(32, Math.ceil(width * scale)),
+        Math.max(32, Math.ceil(height * scale)), { fit: "fill" }).png().toBuffer();
+    }
     const queued = Date.now();
     const deadline = new AbortController();
     const budgetMs = Number(this.config.get("VISION_TIMEOUT_MS") || 180000);
@@ -431,15 +535,17 @@ export class PdfVisualService {
       ? AbortSignal.any([scope.signal, deadline.signal])
       : deadline.signal;
     try {
-      const request = async (repair = false) => {
+      const request = async (repair = false, field?: string) => {
         signal.throwIfAborted();
         await scope.guard?.();
         scope.beforeRequest?.();
+        const enqueueAt = Date.now();
         const release = await pool.acquire(signal, scope.beforeRequest);
-        const queueMs = Date.now() - queued;
+        const acquiredAt = Date.now();
+        const queueMs = acquiredAt - enqueueAt;
         const requestMs = Math.min(
           Number(this.config.get("VISION_REQUEST_TIMEOUT_MS") || 60000),
-          Math.max(1, budgetMs - queueMs),
+          Math.max(1, budgetMs - (acquiredAt - queued)),
         );
         const requestDeadline = AbortSignal.timeout(requestMs);
         const requestSignal = AbortSignal.any([signal, requestDeadline]);
@@ -451,6 +557,7 @@ export class PdfVisualService {
           pool.requestPeak = Math.max(pool.requestPeak, pool.requests);
           const started = Date.now();
           let status = "error";
+          let timedOut = false;
           this.logger.log(
             JSON.stringify({
               event: "pdf-vision-request-start",
@@ -462,15 +569,23 @@ export class PdfVisualService {
               region: index,
               repair,
               queueMs,
+              requestTimeoutMs: requestMs,
               remainingMs: Math.max(0, budgetMs - (started - queued)),
             }),
           );
           try {
             const result = await this.llm.complete(
-              PDF_VISION_PROMPT +
-                (repair ? "\n上次输出格式校验失败。请只返回符合约定的 JSON 对象。" : "") +
-                "\n当前输入：局部图片或图表，勿推测裁剪外的内容。\n附近原生文字（只作为上下文，不要重复输出）：\n" +
-                region.context,
+              verification === "reaction" ? REACTION_PROMPT : verification
+                ? FORMULA_VERIFICATION_PROMPT
+                : PDF_VISION_PROMPT +
+                    "\n" +
+                    FORMULA_FIELDS +
+                    (region.imageObjectBox ? "\n若整张图片是一条算式或反应式，直接转写为一个 formula 块，保留箭头标注和两端的符号。" : "") +
+                    (region.formula ? "\n该区域由版面模型识别为公式，请重点核对符号。" : "") +
+                    (repair ? "\n上次输出格式校验失败" + (field ? "，失败字段为 " + field : "") +
+                      "。请只返回 {\"blocks\":[...]}。每个文字、表格或图解块的 text 都必须是单个 JSON 字符串，表格用 Markdown 表格字符串。" : "") +
+                    "\n当前输入：局部图片或图表，勿推测裁剪外的内容。\n附近原生文字（只作为上下文，不要重复输出）：\n" +
+                    region.context,
               undefined,
               [
                 {
@@ -483,7 +598,7 @@ export class PdfVisualService {
                 json: true,
                 timeoutMs: requestMs,
                 onAttempt: async (event) => {
-                  await scope.modelAttempt?.(event);
+                  await scope.modelAttempt?.(event, !!verification);
                   if (event.phase === "end")
                     this.logger.log(
                       JSON.stringify({
@@ -504,10 +619,11 @@ export class PdfVisualService {
             );
             requestSignal.throwIfAborted();
             status = "success";
-            return result;
+            return { raw: result, requestId, repair, queueMs, elapsedMs: Date.now() - started };
           } catch (error) {
             signal.throwIfAborted();
             if (requestDeadline.aborted) {
+              timedOut = true;
               const timeout = new Error(`视觉请求单次超时（${requestMs}ms）`);
               timeout.name = "TimeoutError";
               throw timeout;
@@ -529,6 +645,8 @@ export class PdfVisualService {
                 repair,
                 status,
                 queueMs,
+                requestTimeoutMs: requestMs,
+                timedOut,
                 imageBytes: bytes.length,
                 elapsedMs: Date.now() - started,
                 concurrency: this.concurrency,
@@ -540,7 +658,7 @@ export class PdfVisualService {
           release();
         }
       };
-      const decode = (raw: string) => {
+      const decode = ({ raw, ...requestInfo }: Awaited<ReturnType<typeof request>>) => {
         signal.throwIfAborted();
         try {
           let json: unknown;
@@ -552,22 +670,25 @@ export class PdfVisualService {
                 .replace(/\s*```$/, ""),
             );
           } catch {
-            throw new VisionOutputError("视觉解析格式错误：模型返回的 JSON 无法解析");
+            throw new VisionOutputError("视觉解析格式错误：模型返回的 JSON 无法解析", "$", "invalid_json");
           }
-          // Providers occasionally omit the outer envelope or emit one block as an object.
-          // Keep the same per-block validation and reject unrecognized shapes.
-          const envelope = Array.isArray(json) ? { blocks: json } : json;
-          const blocks = (envelope as { blocks?: unknown } | null)?.blocks;
-          if (blocks && typeof blocks === "object" && !Array.isArray(blocks))
-            return parseVisualBlocks({ blocks: [blocks] });
-          return parseVisualBlocks(envelope);
+          if (verification === "reaction") return parseReaction(json);
+          return decodeVisualBlocks(json);
         } catch (error) {
           this.logger.warn(
             JSON.stringify({
               event: "pdf-vision-output-invalid",
+              taskId: scope.taskId,
+              documentId: scope.documentId,
+              versionId: scope.versionId,
+              attempt: scope.attempt,
+              ...requestInfo,
               page,
               region: index,
+              verification,
               reason: error instanceof VisionOutputError ? error.message : "视觉结果校验失败",
+              field: error instanceof VisionOutputError ? error.field : undefined,
+              received: error instanceof VisionOutputError ? error.received : undefined,
               outputLength: raw.length,
               outputSha256: sha256(raw),
             }),
@@ -575,8 +696,18 @@ export class PdfVisualService {
           throw error;
         }
       };
+      if (verification) {
+        // Exactly one independent read per formula; malformed output cannot verify it.
+        try {
+          return decode(await request());
+        } catch (error) {
+          signal.throwIfAborted();
+          if (error instanceof VisionOutputError || error instanceof ModelOutputError) return verification === "reaction" ? undefined : [];
+          throw error;
+        }
+      }
       try {
-        let raw: string;
+        let raw: Awaited<ReturnType<typeof request>>;
         try {
           raw = await request();
         } catch (error) {
@@ -593,7 +724,7 @@ export class PdfVisualService {
         // Repeating the same image/prompt cannot repair an exhausted output budget.
         if (error instanceof ModelOutputError && error.reason === "length") throw error;
         if (!(error instanceof VisionOutputError || error instanceof ModelOutputError)) throw error;
-        return decode(await request(true));
+        return decode(await request(true, error instanceof VisionOutputError ? error.field : undefined));
       }
     } catch (error) {
       if (signal.aborted) error = signal.reason;
@@ -625,6 +756,11 @@ export class PdfVisualService {
       regionId,
       bbox: region.bbox,
       kind: region.kind,
+    };
+    const trace = {
+      taskId: scope.taskId, attempt: scope.attempt, documentId: scope.documentId,
+      versionId: scope.versionId, page: page.pageNumber, region: index,
+      regionId, bbox: region.bbox, initialRoute: region.recognition,
     };
     const path = this.assets.directory(scope, profile),
       stem = `${page.pageNumber}-${regionId}`;
@@ -663,16 +799,22 @@ export class PdfVisualService {
       ];
     }
     let cachedBlocks: VisualBlock[] | undefined;
+    let cachedRoute: string | undefined;
     try {
       const cached = JSON.parse(await readFile(join(path, stem + ".json"), "utf8"));
       if (
         cached &&
         typeof cached === "object" &&
         cached.geometryVersion === 1 &&
+        (cached.reactionReadVersion === reactionReadVersion || !cached.blocks?.some((b: VisualBlock) => b.formula?.status === "uncertain")) &&
+        (!(region.imageObjectBox || region.formula) ||
+          !cached.blocks?.some(describesEquation) ||
+          cached.formulaGeometryVersion === 4) &&
         cached.nativeHash === sha256(native) &&
         cached.contextHash === sha256(region.context) &&
         cached.manifest === manifest &&
         cached.recognition === region.recognition &&
+        (region.recognition !== "classify" || cached.routingVersion === routingVersion) &&
         (await verifyCachedPdfImage(
           join(path, stem + ".png"),
           cached.imageBytes,
@@ -681,6 +823,7 @@ export class PdfVisualService {
         ))
       ) {
         cachedBlocks = parseVisualBlocks(cached, true);
+        cachedRoute = cached.route;
       }
     } catch (error: any) {
       if (error.code && error.code !== "ENOENT") throw error;
@@ -694,11 +837,15 @@ export class PdfVisualService {
       this.logger.log(
         JSON.stringify({
           event: "pdf-region",
+          ...trace,
           mode: "adaptive",
           page: page.pageNumber,
           regionId,
           recognition: region.recognition,
+          ...(region.recognition === "classify" && { routingVersion }),
           cacheHit: true,
+          route: cachedRoute,
+          outputTypes: cachedBlocks.map((block) => block.type),
           elapsedMs: Date.now() - started,
         }),
       );
@@ -723,33 +870,99 @@ export class PdfVisualService {
       );
       await mkdir(recognitionPath, { recursive: true });
       const vision = async (input: Buffer, target: PdfRegion) => {
-        const key = sha256(
-          JSON.stringify({
-            image: sha256(input),
-            context: target.context,
-            profile: this.profile(target.analysisProfile || manifest),
-          }),
-        );
-        const recognized = await this.sharedRecognition<VisualBlock[]>(
-          join(recognitionPath, "vision-" + key + ".json"),
+        const [left, top, right, bottom] = target.bbox;
+        const toPage = (box: RegionBox): RegionBox => [
+          left + box[0] * (right - left),
+          top + box[1] * (bottom - top),
+          left + box[2] * (right - left),
+          top + box[3] * (bottom - top),
+        ];
+        const ink = target.imageObjectBox ?? target.inkBox;
+        const fallbackBox: RegionBox =
+          ink && ink[0] >= left && ink[1] >= top && ink[2] <= right && ink[3] <= bottom
+            ? [
+                (ink[0] - left) / (right - left),
+                (ink[1] - top) / (bottom - top),
+                (ink[2] - left) / (right - left),
+                (ink[3] - top) / (bottom - top),
+              ]
+            : [0, 0, 1, 1];
+        const recognitionInput = {
+          image: sha256(input),
+          context: target.context,
+          formula: target.formula || false,
+          fallbackBox,
+        };
+        const recognitionProfile = {
+          ...((target.imageObjectBox || target.formula) && { formulaGeometryVersion: 4 }),
+          profile: this.profile(target.analysisProfile || manifest),
+        };
+        const cachePath = (version: object = {}) => {
+          const key = sha256(JSON.stringify({ ...recognitionInput, ...version, ...recognitionProfile }));
+          return join(recognitionPath, `vision-${key}.json`);
+        };
+        const recognized = await this.sharedRecognition(
+          cachePath({ reactionReadVersion }),
           scope,
           async () => {
             await scope.stage?.("vision", page.pageNumber, document.numPages);
-            return this.vision(input, target, page.pageNumber, index, scope);
+            let first = await this.vision(input, target, page.pageNumber, index, scope);
+            if ((target.formula || (target.imageObjectBox && first.length === 1 && describesEquation(first[0]))) &&
+                !first.some(b => b.type === "formula" && b.formula?.latex)) {
+              const focus = { ...target, bbox: toPage(fallbackBox), context: "" };
+              const pixels = await renderPdfRegion(document, page, focus, scope);
+              const read = await this.vision(pixels, focus, page.pageNumber, index, scope, true);
+              first = [read.length === 1 && read[0].type === "formula" ? read[0] : uncertainFormula()];
+            }
+            if (target.formula && !first.some((b) => b.type === "formula"))
+              first.splice(0, first.length, uncertainFormula());
+            const result: VisualBlock[] = [];
+            for (const block of first) {
+              if (block.type !== "formula") {
+                result.push(block);
+                continue;
+              }
+              // A formula occupying its own PDF image already has an exact source
+              // rectangle. A model bbox is useful only inside a composite figure.
+              const standalone = first.length === 1 && (target.imageObjectBox || target.formula);
+              const box = standalone ? fallbackBox : block.formulaBox ?? fallbackBox;
+              const focus = { ...target, bbox: toPage(box), context: "", scaleLimit: undefined };
+              const crop = await renderPdfRegion(document, page, focus, scope);
+              const second = await this.vision(crop, focus, page.pageNumber, index, scope, true);
+              let checked = verifiedFormula(block, second.length === 1 ? second[0] : undefined);
+              if (standalone && checked.formula?.status === "uncertain") {
+                const a = await this.vision(crop, focus, page.pageNumber, index, scope, "reaction");
+                if (a) {
+                  const b = await this.vision(crop, focus, page.pageNumber, index, scope, "reaction");
+                  checked = agreeReaction(a, b) ?? checked;
+                }
+              }
+              result.push({ ...checked, formulaBox: box });
+            }
+            return result;
           },
-          (raw) => parseVisualBlocks({ blocks: raw }),
+          (raw) => parseVisualBlocks({ blocks: raw }, false, true),
+          cachePath(),
         );
         // Recognition caches contain only model output: identical pixels may be used
         // on another page or crop. Attach the current target after cache lookup.
         return recognized.map((block) => ({
           ...block,
-          sourceBox: [...target.bbox] as RegionBox,
+          sourceBox: block.formulaBox ? toPage(block.formulaBox) : ([...target.bbox] as RegionBox),
           anchorKind: "region" as const,
         }));
       };
       let parsed: VisualBlock[];
+      let route = region.recognition === "vision" ? "vision" : "ocr";
+      let reason = region.routeReason ?? region.reason;
+      let detectedBoxes: number | undefined;
+      let recognizedBoxes: number | undefined;
+      let textOnly: boolean | undefined;
+      let fallbackCrops = 0;
+      let ocrMs: number | undefined;
       if (local) {
         await scope.stage?.("ocr", page.pageNumber, document.numPages);
+        const ocrStarted = Date.now();
         const result = await this.ocr(
           bytes,
           recognitionPath,
@@ -757,10 +970,23 @@ export class PdfVisualService {
           scope,
           region.recognition === "classify",
         );
-        if (result.textOnly === false) parsed = await vision(bytes, region);
-        else {
+        ocrMs = Date.now() - ocrStarted;
+        detectedBoxes = result.detectedBoxes?.length;
+        recognizedBoxes = result.blocks.length;
+        textOnly = result.textOnly;
+        if (result.textOnly === false || result.blocks.some((b) => looksLikeFormula(b.text))) {
+          route = "vision";
+          reason = result.textOnly === false
+            ? result.classificationReason ?? "classifier_rejected_prose"
+            : "formula_in_ocr";
+          this.logger.log(JSON.stringify({ event: "pdf-region-escalated", ...trace, route, reason, textOnly, detectedBoxes, recognizedBoxes }));
+          parsed = await vision(bytes, region);
+        } else {
+          reason = result.classificationReason ?? reason;
           const coverage = ocrCoverage(result, region);
           parsed = coverage.blocks;
+          fallbackCrops = coverage.missing.length;
+          if (fallbackCrops) route = "ocr_with_visual_fallback";
           for (const box of coverage.missing) {
             const target = {
               ...region,
@@ -769,7 +995,7 @@ export class PdfVisualService {
               reason: "ocr-quality-fallback",
             };
             this.logger.log(
-              JSON.stringify({ event: "ocr-quality-fallback", page: page.pageNumber, regionId }),
+              JSON.stringify({ event: "ocr-quality-fallback", ...trace, fallbackBbox: box, detectedBoxes, recognizedBoxes }),
             );
             if (box === region.bbox) parsed.push(...(await vision(bytes, target)));
             else {
@@ -794,6 +1020,8 @@ export class PdfVisualService {
         join(path, stem + ".json"),
         JSON.stringify({
           geometryVersion: 1,
+          reactionReadVersion,
+          formulaGeometryVersion: 4,
           blocks,
           image,
           nativeHash: sha256(native),
@@ -802,6 +1030,9 @@ export class PdfVisualService {
           imageSha256: imageHash,
           manifest,
           recognition: region.recognition,
+          ...(region.recognition === "classify" && { routingVersion }),
+          route,
+          reason,
         }),
       );
       await scope.completed?.();
@@ -812,12 +1043,21 @@ export class PdfVisualService {
       this.logger.log(
         JSON.stringify({
           event: "pdf-region",
+          ...trace,
           mode: "adaptive",
           page: page.pageNumber,
           regionId,
           recognition: region.recognition,
           kind: region.kind,
           cacheHit: false,
+          route,
+          reason,
+          textOnly,
+          detectedBoxes,
+          recognizedBoxes,
+          ocrMs,
+          fallbackCrops,
+          outputTypes: blocks.map(block => block.type),
           imagePixels: Math.ceil(width * scale) * Math.ceil(height * scale),
           imageBytes: bytes.length,
           queueMs,
