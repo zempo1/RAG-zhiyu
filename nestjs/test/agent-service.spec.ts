@@ -125,7 +125,10 @@ describe("AgentService", () => {
     expect(result.directAnswer).toBeUndefined();
     expect(result.diagnostics.agent.status).toBe("partial");
   });
-  it("rejects unsupported subquestion evidence IDs despite a positive assessment", async () => {
+  it.each([
+    { ids: ["invalid"], conflicting: [] },
+    { ids: ["ev1"], conflicting: ["两份制度的现行报销上限冲突"] },
+  ])("rejects an inconsistent positive assessment %j", async ({ ids, conflicting }) => {
     const retrieval: any = {
       createScope: async () => scope,
       verify: async () => {},
@@ -141,7 +144,11 @@ describe("AgentService", () => {
           '{"intent":"search","complexity":"simple","subQuestions":["问题"],"ambiguous":false}',
         )
         .mockResolvedValueOnce(
-          '{"supported":true,"subQuestions":[{"question":"问题","status":"supported","evidenceIds":["invalid"]}]}',
+          JSON.stringify({
+            supported: true,
+            conflicting,
+            subQuestions: [{ question: "问题", status: "supported", evidenceIds: ids }],
+          }),
         ),
       invokeTools: jest
         .fn<any>()
@@ -162,6 +169,131 @@ describe("AgentService", () => {
     expect(result.diagnostics.agent.stopReason).toBe("insufficient_evidence");
     expect(result.sources.map((source: any) => source.evidenceId)).toEqual(["ev1"]);
     expect(result.prompt).not.toContain("invalid");
+    if (conflicting.length) expect(result.prompt).toContain(conflicting[0]);
+  });
+  it("keeps an indirectly referenced previous version in the planner's scope", async () => {
+    const documents = [
+      { documentId: 3, filename: "制度2025.pdf", indexRevisionId: 4 },
+      { documentId: 4, filename: "制度2024.pdf", indexRevisionId: 5 },
+    ];
+    const complete = jest
+      .fn<any>()
+      .mockResolvedValue(
+        '{"intent":"compare","complexity":"simple","subQuestions":[],"ambiguous":true}',
+      );
+    const retrieval = {
+      createScope: async () => ({ ...scope, documents }),
+      verify: async () => {},
+      pack: async () => ({ sources: [] }),
+      context: () => "",
+    };
+    const service = new AgentService(
+      retrieval as any,
+      { complete } as any,
+      {} as any,
+      { get: () => undefined } as any,
+      {} as any,
+    );
+    await service.prepare("对比制度2025.pdf和上一版", 1, 2);
+    expect(complete.mock.calls[0][0]).toContain("制度2024.pdf");
+  });
+  it("keeps the last question, answer and citation reference after a long Chinese reply", async () => {
+    const retrieval = {
+      createScope: async () => scope,
+      verify: async () => {},
+      pack: async () => ({ sources: [] }),
+      context: () => "",
+    };
+    const llm = {
+      complete: jest
+        .fn<any>()
+        .mockRejectedValueOnce(Object.assign(new Error("temporarily unavailable"), { status: 503 }))
+        .mockResolvedValueOnce(
+          '{"intent":"general","complexity":"simple","subQuestions":[],"ambiguous":false}',
+        ),
+    };
+    const service = new AgentService(
+      retrieval as any,
+      llm as any,
+      {} as any,
+      { get: () => undefined } as any,
+      {} as any,
+    );
+    const result = await service.prepare("那上一版呢？", 1, 2, {
+      history: [
+        { role: "user", content: "报销上限是多少？" },
+        {
+          role: "assistant",
+          content: "上限800元。" + "中".repeat(800),
+          citations: [{ ...evidence, number: 1, filename: "制度.pdf", text: "据".repeat(4000) }],
+        },
+      ],
+    });
+    expect(result.prompt).toContain("报销上限是多少");
+    expect(result.prompt).toContain("上限800元");
+    expect(result.prompt).toContain("制度.pdf");
+    expect(result.prompt).not.toContain("据".repeat(4000));
+  });
+  it("accepts a resolved version comparison without requiring evidence from an unrelated file", async () => {
+    const documents = ["制度2025.pdf", "制度2024.pdf", "设备.pdf"].map((filename, i) => ({
+      filename,
+      documentId: 3 + i,
+      indexRevisionId: 4 + i,
+    }));
+    const sources = documents.slice(0, 2).map((doc, i) => ({
+      ...evidence,
+      ...doc,
+      number: i + 1,
+      evidenceId: "version" + i,
+    }));
+    const retrieval = {
+      createScope: async () => ({ ...scope, documents }),
+      verify: async () => {},
+      open: async () => ({ scope: { ...scope, documents } }),
+      search: async () => ({ evidence: sources }),
+      pack: async () => ({ sources }),
+      context: () => "",
+    };
+    const llm = {
+      complete: jest
+        .fn<any>()
+        .mockResolvedValueOnce(
+          JSON.stringify({
+            intent: "compare",
+            complexity: "simple",
+            subQuestions: ["上限变化"],
+            ambiguous: false,
+            targetDocumentIds: [],
+          }),
+        )
+        .mockResolvedValueOnce(
+          JSON.stringify({
+            supported: true,
+            comparisonDocumentIds: [3, 4],
+            subQuestions: [
+              { question: "上限变化", status: "supported", evidenceIds: ["version0", "version1"] },
+            ],
+          }),
+        ),
+      invokeTools: jest
+        .fn<any>()
+        .mockResolvedValueOnce({
+          content: "",
+          toolCalls: [{ id: "lookup", name: "keyword_search", args: { query: "上限" } }],
+        })
+        .mockResolvedValueOnce({ content: "", toolCalls: [] }),
+    };
+    const service = new AgentService(
+      retrieval as any,
+      llm as any,
+      {} as any,
+      { get: () => undefined } as any,
+      {} as any,
+    );
+    const result = await service.prepare("对比制度2025.pdf和上一版的上限", 1, 2, {
+      evaluation: "single-round",
+    });
+    expect(result.diagnostics.agent.stopReason).toBe("supported");
   });
   it("continues inside an oversized original chunk using the returned offset", async () => {
     const retrieval: any = {
