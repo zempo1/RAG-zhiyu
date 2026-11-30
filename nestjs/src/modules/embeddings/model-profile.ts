@@ -11,6 +11,8 @@ import {
 } from "../model-settings/runtime/model-runtime";
 import { ApiError } from "../../common/api-error";
 
+export const SEMANTIC_CHUNKING_VERSION = "semantic-v2";
+
 export interface ModelProfile {
   provider: ModelProvider;
   baseUrl?: string;
@@ -57,7 +59,7 @@ export function currentModelProfile(config: ConfigService): ModelProfile {
       revision: config.get("EMBEDDING_REVISION") || "api-v1",
       tokenizer: config.get("EMBEDDING_TOKENIZER") || "estimate:utf8-v1",
       tokenizerDigest: tokenizerDigest(config.get("EMBEDDING_TOKENIZER") || ""),
-      chunkingVersion: "tokens-v1",
+      chunkingVersion: SEMANTIC_CHUNKING_VERSION,
     };
   if (binding.provider === "local")
     return {
@@ -68,7 +70,7 @@ export function currentModelProfile(config: ConfigService): ModelProfile {
         config.get("STORAGE_DRIVER") === "memory"
           ? "test:unicode-v1"
           : config.get("EMBEDDING_TOKENIZER") || LEGACY_MODEL,
-      chunkingVersion: "tokens-v1",
+      chunkingVersion: SEMANTIC_CHUNKING_VERSION,
     };
   return {
     provider: binding.provider,
@@ -79,7 +81,7 @@ export function currentModelProfile(config: ConfigService): ModelProfile {
     dimensions: binding.dimensions!,
     tokenizer: config.get("EMBEDDING_TOKENIZER") || "estimate:utf8-v1",
     tokenizerDigest: tokenizerDigest(config.get("EMBEDDING_TOKENIZER") || ""),
-    chunkingVersion: "tokens-v1",
+    chunkingVersion: SEMANTIC_CHUNKING_VERSION,
   };
 }
 export function profileFingerprint(profile: ModelProfile): string {
@@ -110,7 +112,7 @@ export function assertEmbeddingCompatible(profile: ModelProfile, config: ConfigS
       p.revision,
       p.dimensions,
       p.tokenizer,
-      p.chunkingVersion,
+      // Chunking describes stored evidence. It does not change the embedding space.
     ]);
   if (identity(profile) !== identity(current))
     throw new ApiError(409, "向量模型已变更，请重建索引");

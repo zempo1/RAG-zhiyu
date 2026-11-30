@@ -3,11 +3,14 @@ import { mkdir, readFile, writeFile, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { ParsedDocument, PageImageRef, RegionImageRef } from "../../parsed-document";
 import { isTransientRequestError } from "../../../../../common/transient-request";
+import { VisionOutputError } from "../vision/vision-output";
 
 export interface CachedPage {
   document: ParsedDocument;
   regions: number;
   analysisManifest?: string;
+  reactionReadVersion?: string;
+  routingVersion?: string;
 }
 type Asset = PageImageRef | RegionImageRef;
 const hash = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -18,13 +21,30 @@ export class ParsedPageCache {
     private readonly directory: string,
     private readonly assetPath: (ref: Asset) => Promise<string | undefined>,
     private readonly validateManifest: (manifest: string) => Promise<boolean> = async () => true,
+    private readonly previousPage?: (page: number) => Promise<CachedPage | undefined>,
+    private readonly reactionReadVersion?: string,
+    private readonly routing?: {
+      version: string;
+      validatePrevious: (page: CachedPage) => Promise<boolean>;
+    },
   ) {}
   private refs(page: CachedPage) {
-    return page.document.blocks.flatMap(
-      (b) => [b.location.pageImage, b.location.regionImage].filter(Boolean) as Asset[],
-    );
+    const refs = new Map<string, Asset>();
+    for (const { location } of page.document.blocks) {
+      for (const ref of [location.pageImage, location.regionImage]) {
+        if (ref) refs.set(JSON.stringify(ref), ref);
+      }
+    }
+    return refs;
   }
   async read(page: number): Promise<CachedPage | undefined> {
+    const current = await this.readCurrent(page);
+    if (current) return current;
+    const previous = await this.previousPage?.(page);
+    if (previous) await this.write(page, previous);
+    return previous;
+  }
+  private async readCurrent(page: number): Promise<CachedPage | undefined> {
     try {
       const raw = JSON.parse(await readFile(join(this.directory, `${page}.json`), "utf8"));
       if (
@@ -37,6 +57,12 @@ export class ParsedPageCache {
       )
         return;
       const result = raw.page as CachedPage;
+      if (
+        this.reactionReadVersion &&
+        result.reactionReadVersion !== this.reactionReadVersion &&
+        hasUncertainFormula(result)
+      )
+        return;
       if (result.analysisManifest && !(await this.validateManifest(result.analysisManifest)))
         return;
       if (
@@ -47,9 +73,15 @@ export class ParsedPageCache {
         )
       )
         return;
-      for (const ref of this.refs(result)) {
+      if (
+        this.routing &&
+        result.routingVersion !== this.routing.version &&
+        !(await this.routing.validatePrevious(result))
+      )
+        return;
+      for (const [key, ref] of this.refs(result)) {
         const path = await this.assetPath(ref);
-        if (!path || hash(await readFile(path)) !== raw.assets[JSON.stringify(ref)]) return;
+        if (!path || hash(await readFile(path)) !== raw.assets[key]) return;
       }
       return result;
     } catch (error: any) {
@@ -58,11 +90,14 @@ export class ParsedPageCache {
     }
   }
   async write(page: number, value: CachedPage) {
+    if (this.reactionReadVersion)
+      value = { ...value, reactionReadVersion: this.reactionReadVersion };
+    if (this.routing) value = { ...value, routingVersion: this.routing.version };
     const assets: Record<string, string> = {};
-    for (const ref of this.refs(value)) {
+    for (const [key, ref] of this.refs(value)) {
       const path = await this.assetPath(ref);
       if (!path) throw new Error("页面缓存缺少引用图片");
-      assets[JSON.stringify(ref)] = hash(await readFile(path));
+      assets[key] = hash(await readFile(path));
     }
     await mkdir(this.directory, { recursive: true });
     const path = join(this.directory, `${page}.json`),
@@ -79,8 +114,15 @@ export class ParsedPageCache {
   }
 }
 
+export function hasUncertainFormula(page: CachedPage) {
+  return page.document.blocks.some(
+    ({ location }) => location.contentType === "formula" && location.formula?.status !== "verified",
+  );
+}
+
 export function retryablePageError(error: unknown) {
   return (
+    error instanceof VisionOutputError ||
     isTransientRequestError(error) ||
     (error instanceof Error &&
       (/超时|Request was aborted|fetch failed|request timed out|connection error|HTTP (429|502|503|504)|模型未就绪/i.test(
@@ -90,14 +132,15 @@ export function retryablePageError(error: unknown) {
   );
 }
 
-/** Completion-driven workers continue past failed pages; retry failed pages after the first pass. */
+/** Replay results in page order while first attempts and bounded retries share workers. */
 export async function* spoolPages(
   count: number,
   concurrency: number,
   cache: ParsedPageCache,
   produce: (page: number) => Promise<CachedPage>,
   signal?: AbortSignal,
-  completed?: (page: CachedPage, hit: boolean) => Promise<void>,
+  completed?: (page: CachedPage, hit: boolean, pageNumber: number) => Promise<void>,
+  onRetry?: (page: number, error: unknown, waitedMs: number) => void,
 ): AsyncGenerator<CachedPage> {
   const control = new AbortController();
   const canceled = signal ? AbortSignal.any([signal, control.signal]) : control.signal;
@@ -111,6 +154,9 @@ export async function* spoolPages(
     };
   });
   const failures = new Map<number, unknown>();
+  const retries: { page: number; error: unknown; queuedAt: number }[] = [];
+  const limit = Math.min(concurrency, count);
+  let activeRetries = 0;
   let next = 1;
   const execute = async (n: number) => {
     canceled.throwIfAborted();
@@ -118,34 +164,36 @@ export async function* spoolPages(
     const page = hit || (await produce(n));
     canceled.throwIfAborted();
     if (!hit) await cache.write(n, page);
-    await completed?.(page, !!hit);
+    await completed?.(page, !!hit, n);
     failures.delete(n);
     gates[n - 1].resolve();
   };
   const worker = async () => {
-    while (next <= count && !canceled.aborted) {
-      const n = next++;
+    while (!canceled.aborted) {
+      // Leave a slot for unseen pages while retries are running.
+      const retryLimit = next <= count ? Math.max(1, limit - 1) : limit;
+      const retry = activeRetries < retryLimit ? retries.shift() : undefined;
+      if (!retry && next > count) return;
+      const n = retry?.page ?? next++;
+      if (retry) activeRetries++;
       try {
+        if (retry) onRetry?.(n, retry.error, Date.now() - retry.queuedAt);
         await execute(n);
       } catch (error) {
-        failures.set(n, error);
-        if (!retryablePageError(error)) control.abort(error);
+        if (!retry && retryablePageError(error))
+          retries.push({ page: n, error, queuedAt: Date.now() });
+        else {
+          failures.set(n, error);
+          if (!retry) control.abort(error);
+        }
+      } finally {
+        if (retry) activeRetries--;
       }
     }
   };
   const running = (async () => {
     try {
-      await Promise.all(Array.from({ length: Math.min(concurrency, count) }, worker));
-      for (const [n, error] of [...failures]) {
-        if (canceled.aborted) break;
-        if (retryablePageError(error)) {
-          try {
-            await execute(n);
-          } catch (retryError) {
-            failures.set(n, retryError);
-          }
-        }
-      }
+      await Promise.all(Array.from({ length: limit }, worker));
     } finally {
       for (const gate of gates) gate.resolve();
     }

@@ -7,7 +7,7 @@ MODELS = ('PP-DocLayout-M', 'PP-OCRv6_small_det', 'PP-OCRv6_small_rec')
 _RETIRED_LAYOUT = 'PP-DocLayout_plus-L'
 MANIFEST_FILE = 'manifest.json'
 VERSIONS = {'paddleocr': '3.7.0', 'paddlepaddle': '3.3.1', 'paddlex': '3.7.0'}
-PIPELINE_VERSION = 'paddle-analysis-v3-single-layout-detect-recognize'
+PIPELINE_VERSION = 'paddle-analysis-v4-formula-regions'
 
 
 def _inventory(root: Path):

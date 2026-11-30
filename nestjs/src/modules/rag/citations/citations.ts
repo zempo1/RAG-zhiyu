@@ -15,6 +15,8 @@ export interface Citation {
   location: SourceLocation | null;
   /** Display title and exact original slices for a paragraph assembled in PDF reading order. */
   sectionTitle?: string;
+  /** Native heading and its verified text continuation. Keep its segments together. */
+  sectionEvidence?: boolean;
   sourceSegments?: { text: string; location: SourceLocation; chunkIds: number[] }[];
   /** Request-local geometry for legacy chunks; removed when forming citation slices. */
   tableRegions?: { page: number; table: PdfTableLocation }[];

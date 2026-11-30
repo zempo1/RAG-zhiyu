@@ -129,6 +129,7 @@ const contentLabel = computed(
       ocr: "图片文字识别",
       table: "表格识别",
       figure: "模型生成的图解，请结合原图核对",
+      formula: "公式原图",
     })[props.target.citation?.location?.contentType || "native"],
 );
 let sequence = 0;

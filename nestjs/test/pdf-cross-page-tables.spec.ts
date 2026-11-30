@@ -6,6 +6,7 @@ import { splitNativeTableBlocks } from "../src/modules/documents/parsers/pdf/lay
 
 type Variant =
   | "continued"
+  | "sparse-rows"
   | "chain"
   | "running-header"
   | "running-footer"
@@ -28,7 +29,7 @@ async function tablePdf(variant: Variant = "continued") {
     pdf.on("data", (piece) => pieces.push(piece));
     pdf.on("end", () => resolve(Buffer.concat(pieces)));
   });
-  const grid = (top: number, rows: string[][], columns = [50, 150, 330, 550], fill = false) => {
+  const grid = (top: number, rows: string[][], columns = [50, 150, 330, 550], fill = false, sparse = false) => {
     const ys = rows.map((_, i) => top + i * 30).concat(top + rows.length * 30);
     pdf.save().translate(5, 3);
     for (const x of columns) {
@@ -40,7 +41,7 @@ async function tablePdf(variant: Variant = "continued") {
           .lineTo(x - 5, ys.at(-1)! - 3)
           .stroke();
     }
-    for (const y of ys) {
+    for (const y of sparse ? [ys[0], ys.at(-1)!] : ys) {
       if (fill) pdf.rect(columns[0] - 5, y - 3, columns.at(-1)! - columns[0], 0.5).fill();
       else
         pdf
@@ -102,7 +103,7 @@ async function tablePdf(variant: Variant = "continued") {
           ];
     if (variant === "chain")
       rows.push(...Array.from({ length: 20 }, (_, i) => [`Row ${i}`, `A ${i}`, `B ${i}`]));
-    grid(60, rows, variant === "different-columns" ? [50, 180, 350, 550] : undefined);
+    grid(60, rows, variant === "different-columns" ? [50, 180, 350, 550] : undefined, false, variant === "sparse-rows");
     if (variant === "chain") {
       pdf.addPage();
       grid(60, [
@@ -121,7 +122,7 @@ async function tablePdf(variant: Variant = "continued") {
 const tables = (document: ParsedDocument) =>
   document.blocks.filter((b) => (b.location as any).table);
 
-it.each<Variant>(["continued", "running-header", "running-footer"])(
+it.each<Variant>(["continued", "running-header", "running-footer", "sparse-rows"])(
   "detects native grids and links only the adjacent page tail and head, preserving exact ranges: %s",
   async (variant) => {
     const bytes = await tablePdf(variant);

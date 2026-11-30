@@ -2,7 +2,9 @@
 import { Injectable } from "@nestjs/common";
 import { ParsedBlock, ParsedDocument } from "../parsers/parsed-document";
 import { TokenizerService } from "../../embeddings/tokenizer.service";
-import { ModelProfile } from "../../embeddings/model-profile";
+import { ModelProfile, SEMANTIC_CHUNKING_VERSION } from "../../embeddings/model-profile";
+import { budgetedContext, SemanticWindows } from "./semantic-windows";
+import { tableHeaderCells } from "../parsers/pdf/layout/pdf-table-layout";
 import { sliceSourceLocation, mergeSourceLocations } from "../parsers/pdf/layout/source-anchors";
 
 @Injectable()
@@ -13,12 +15,17 @@ export class RecursiveChunker {
     profile: ModelProfile,
     textOffset = 0,
   ) {
+    const semantic = profile.chunkingVersion === SEMANTIC_CHUNKING_VERSION;
     // 先合并同页、同标题下的顺序段落，保留章节边界，避免跨页混合上下文。
     const groups: ParsedBlock[] = [];
     for (const block of document.blocks) {
       const previous = groups.at(-1);
       if (
         previous &&
+        (!semantic ||
+          ((!previous.structure || previous.structure === "heading") &&
+            !block.structure &&
+            block.location.contentType !== "formula")) &&
         previous.location.page === block.location.page &&
         previous.location.heading === block.location.heading &&
         previous.location.contentType === block.location.contentType &&
@@ -35,12 +42,31 @@ export class RecursiveChunker {
     }
     const output: (ParsedBlock & { retrievalMetadata: Record<string, unknown> })[] = [];
     for (const group of groups) {
-      const context = group.contextText
-        ? (await tokenizer.windows(group.contextText, 96, 0, profile.tokenizer))[0]?.text || ""
-        : "";
+      const count = (value: string) => tokenizer.count(value, profile.tokenizer);
+      const context = semantic
+        ? await budgetedContext(this.retrievalContext(document, group), count)
+        : group.contextText
+          ? (await tokenizer.windows(group.contextText, 96, 0, profile.tokenizer))[0]?.text || ""
+          : "";
       const contextRanges = this.contextRanges(document, group, textOffset);
       // 父块保留较完整上下文；子块负责精确检索，命中后可展开父块补足语义。
-      for (const parent of await tokenizer.windows(group.text, 1536, 0, profile.tokenizer)) {
+      const planner = semantic
+        ? new SemanticWindows(
+            group.text,
+            count,
+            Boolean(
+              group.location.table ||
+              group.location.contentType === "table" ||
+              group.location.contentType === "formula" ||
+              ["code", "table", "formula"].includes(group.structure || ""),
+            ),
+            group.structure === "heading" ? group.text.match(/^[^\n]*\n\s*/)?.[0].length : 0,
+          )
+        : undefined;
+      const parents = planner
+        ? await planner.windows(0, group.text.length, 1536)
+        : await tokenizer.windows(group.text, 1536, 0, profile.tokenizer);
+      for (const parent of parents) {
         const parentStart = group.location.start + parent.start;
         const parentLocation = sliceSourceLocation(
           group.location,
@@ -49,11 +75,17 @@ export class RecursiveChunker {
           textOffset,
         );
         const parentId = `${parentLocation.page ?? "legacy"}:${parentLocation.start}:${parentLocation.end}`;
-        // 子块保留 token 重叠，减少句子在切块边缘被截断而导致漏检。
-        for (const child of await tokenizer.windows(parent.text, 384, 64, profile.tokenizer)) {
+        const children = planner
+          ? await planner.windows(parent.start, parent.end, 384, 64)
+          : (await tokenizer.windows(parent.text, 384, 64, profile.tokenizer)).map((child) => ({
+              ...child,
+              start: parent.start + child.start,
+              end: parent.start + child.end,
+            }));
+        for (const child of children) {
           if (!child.text.trim()) continue;
-          const start = parentStart + child.start,
-            end = parentStart + child.end;
+          const start = group.location.start + child.start,
+            end = group.location.start + child.end;
           const initialBlock = [...document.blocks]
             .reverse()
             .find((b) => b.location.start <= start && b.location.page === group.location.page);
@@ -90,7 +122,32 @@ export class RecursiveChunker {
     }
     return output;
   }
+  private retrievalContext(document: ParsedDocument, group: ParsedBlock) {
+    const table = group.location.table;
+    const isTable =
+      !!table || group.structure === "table" || group.location.contentType === "table";
+    const context: string[] = [];
+    if (isTable) {
+      if (table?.title) context.push(table.title);
+      if (table && !table.continuedFrom) {
+        const cells = tableHeaderCells(document, table).filter((cell) => cell.trim());
+        if (cells.length) context.push(cells.join(" | "));
+      } else if (!table) {
+        const lines = group.text.split("\n");
+        const header = lines.findIndex(
+          (line, i) => line.includes("|") && /^\s*\|?\s*:?-+:?\s*\|/.test(lines[i + 1] || ""),
+        );
+        if (header >= 0) context.push(lines[header]);
+      }
+    }
+    if (group.contextText) context.push(group.contextText);
+    if (group.location.table?.title) context.push(group.location.table.title);
+    if ((isTable || group.structure === "list-item") && group.location.heading)
+      context.push(group.location.headingPath?.join(" / ") || group.location.heading);
+    return context.join("\n");
+  }
   private contextRanges(document: ParsedDocument, block: ParsedBlock, textOffset: number) {
+    if (!block.location.relatedParagraphs?.length) return [];
     return document.blocks
       .filter(
         (b) =>

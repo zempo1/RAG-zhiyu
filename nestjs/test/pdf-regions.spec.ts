@@ -142,6 +142,80 @@ describe("content-aware PDF regions", () => {
     return { calls, parser: new DocumentParser(visual) };
   }
   const scope = { userId: 1, documentId: 1, versionId: 1 };
+  it("ranks complete same-column lines near the graphic ahead of earlier text fragments", async () => {
+    const { rankedRegionContext } =
+      await import("../src/modules/documents/parsers/pdf/layout/pdf-layout");
+    const nearby = rankedRegionContext(
+      [
+        { text: "先前章节的长段正文。".repeat(18), index: 0, bbox: [0.1, 0.16, 0.48, 0.17] },
+        { text: "4.", index: 1, bbox: [0.1, 0.24, 0.12, 0.25] },
+        { text: "水裂解补充电子", index: 2, bbox: [0.13, 0.24, 0.39, 0.25] },
+        { text: "右栏标题", index: 3, bbox: [0.62, 0.24, 0.85, 0.25] },
+        { text: "反应产生", index: 4, bbox: [0.1, 0.34, 0.2, 0.35] },
+        { text: "氧和质子。", index: 5, bbox: [0.2, 0.34, 0.36, 0.35] },
+      ],
+      [0.1, 0.26, 0.48, 0.33],
+    );
+    expect(nearby.context.split("\n").slice(0, 2).join("")).toMatch(
+      /4\.\s*水裂解补充电子反应产生氧和质子。/,
+    );
+    expect(nearby.context).not.toContain("右栏");
+    expect(nearby.textIndexes).not.toContain(3);
+  });
+  it.each([
+    ["2 H_{2}O", "verified"],
+    ["20 H_{2}O", "uncertain"],
+  ])("checks the entire standalone formula image even if the model returns a thin strip (%s)", async (second, status) => {
+    let request = 0;
+    const p = setup(() => {
+      const latex = (++request === 1 ? "2 H_{2}O" : second) + " \\to O_{2}";
+      return [
+        { type: "formula", latex, transcription: latex, bbox: [0.1, 0.4, 0.9, 0.41], clear: true },
+      ];
+    });
+    const bytes = await fixture("mixed");
+    const result = await p.parser.parseStructured(bytes, "a.pdf", undefined, scope);
+    const block = result.blocks.find((b) => b.location.contentType === "formula")!;
+    expect(block.location.formula?.status).toBe(status);
+    const expectedReads = status === "verified" ? 2 : 3;
+    expect(p.calls).toHaveLength(expectedReads);
+    // The bitmap occupies (50,140)..(350,300) on a 600 × 800 PDF page.
+    const rect = block.location.anchors![0].rects[0];
+    const original = [50 / 600, 140 / 800, 350 / 600, 300 / 800];
+    original.forEach((n, i) => {
+      // PDF.js rounds recorded paint bounds outward on a 256-cell grid.
+      expect(i < 2 ? rect[i] : -rect[i]).toBeLessThanOrEqual(i < 2 ? n : -n);
+      expect(Math.abs(rect[i] - n)).toBeLessThan(2 / 256);
+    });
+    expect(p.calls[1].width / p.calls[1].height).toBeCloseTo(300 / 160, 1);
+    expect(p.calls[1].prompt).not.toContain("2 H_{2}O");
+    expect(p.calls[1].prompt).not.toContain("Native explanation");
+    if (status === "verified") expect(block.text).toContain("2 H_{2}O");
+    else {
+      expect(block.location.formula).toMatchObject({ latex: "", transcription: "" });
+      expect(block.text).not.toMatch(/H_|20/);
+    }
+    expect(block.location.anchors?.[0].rects[0][1]).toBeGreaterThan(
+      block.location.regionImage!.bbox[1],
+    );
+    expect((await p.parser.parseStructured(bytes, "a.pdf", undefined, scope)).blocks).toEqual(
+      result.blocks,
+    );
+    expect(p.calls).toHaveLength(expectedReads);
+  });
+  it.each([
+    { type: "figure", text: "图片展示一个化学方程式。" },
+    { type: "ocr", text: "2H₂O 光照 4e⁻ + O₂ + 4H⁺" },
+  ])("recovers an equation misclassified as $type and reads the complete bitmap twice", async initial => {
+    let n = 0;
+    const p = setup(() => ++n === 1 ? [initial]
+      : [{ type: "formula", clear: true, latex: "A=B", transcription: "A=B", bbox: [0.1, 0.54, 0.8, 0.66] }]);
+    const result = await p.parser.parseStructured(await fixture("mixed"), "a.pdf", undefined, scope);
+    expect(result.blocks.find(b => b.location.formula)?.location.formula?.status).toBe("verified");
+    expect(p.calls).toHaveLength(3);
+    expect(p.calls[1].width / p.calls[1].height).toBeCloseTo(300 / 160, 1);
+    expect(p.calls[2].width / p.calls[2].height).toBeCloseTo(300 / 160, 1);
+  });
   it("shares one vision request for nearby regions in a narrow column and keeps the other column separate", async () => {
     const p = setup();
     const parsed = await p.parser.parseStructured(
@@ -209,12 +283,12 @@ describe("content-aware PDF regions", () => {
     expect(await p.parser.parseStructured(bytes, "a.pdf", undefined, scope)).toEqual(parsed);
     expect(p.calls).toHaveLength(2);
   });
-  it("fails clearly after one unsuccessful format repair", async () => {
+  it("fails clearly after the original page and its retry both exhaust format repair", async () => {
     const p = setup([{ type: "unknown", text: "bad" }]);
     await expect(
       p.parser.parseStructured(await fixture("mixed"), "a.pdf", undefined, scope),
     ).rejects.toThrow("blocks[0].type");
-    expect(p.calls).toHaveLength(2);
+    expect(p.calls).toHaveLength(4);
   });
   it("retries a timed-out visual region in place and caches the successful result", async () => {
     let calls = 0;

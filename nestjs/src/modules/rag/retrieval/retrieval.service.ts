@@ -14,6 +14,7 @@ import { pdfReadingContext } from "../citations/pdf-reading-context";
 import { splitPdfCitation } from "../citations/pdf-citation-segments";
 import { structuralPdfCitations } from "../citations/pdf-structural-citations";
 import { joinTableSources, splitTableSource, tableRegions } from "../citations/pdf-table-evidence";
+import { focusedPdfSectionQuery, pdfSectionEvidence, pdfSectionQueryMayMatch } from "../citations/pdf-section-evidence";
 import { PdfTableBackfillService } from "../citations/pdf-table-backfill.service";
 import { sliceSourceLocation } from "../../documents/parsers/pdf/layout/source-anchors";
 import { LexicalIndex, searchLexical, fuse, Scored } from "./retrieval-algorithms";
@@ -125,7 +126,7 @@ export class RetrievalService {
     };
   }
 
-  private lexical(session: RetrievalSession, query: string): Scored[] {
+  private lexical(session: RetrievalSession, query: string, allowed?: Set<number>): Scored[] {
     const indexes: LexicalIndex[] = [];
     for (const revisionId of session.revisions.keys()) {
       let index = this.lexicalCache.get(revisionId);
@@ -145,7 +146,18 @@ export class RetrievalService {
     }
     if (this.lexicalCache.size > 64)
       this.lexicalCache.delete(this.lexicalCache.keys().next().value!);
-    return searchLexical(query, indexes, new Set(session.chunks.map((c) => c.id))).slice(0, 40);
+    return searchLexical(query, indexes, allowed ?? new Set(session.chunks.map((c) => c.id))).slice(0, 40);
+  }
+
+  async searchPages(session: RetrievalSession, pages: number[], query: string, signal?: AbortSignal) {
+    await this.verify(session.scope, signal);
+    const hits = pages.flatMap(page => {
+      const rows = session.chunks.filter(c => c.location?.page === page);
+      return this.lexical(session, query, new Set(rows.map(c => c.id))).slice(0, 3);
+    });
+    await this.tableBackfill?.ensure(session, hits.map(hit => hit.id), signal);
+    await this.verify(session.scope, signal);
+    return hits.map(hit => this.original(this.citation(session, session.byChunk.get(hit.id)!, hit.score)));
   }
 
   private async vector(
@@ -261,7 +273,11 @@ export class RetrievalService {
     await this.verify(session.scope, options.signal);
     return {
       candidates,
-      evidence: this.expand(session, candidates.slice(0, limit), strategy !== "vector"),
+      evidence: this.expandPdfSections(
+        session,
+        this.expand(session, candidates.slice(0, limit), strategy !== "vector"),
+        query,
+      ),
       channels: { lexical, vector, fused, reranked: candidates },
       degraded,
     };
@@ -284,6 +300,38 @@ export class RetrievalService {
         ? { tableRegions: session.tables.get(chunk.id) }
         : {}),
     };
+  }
+
+  expandPdfSections(session: RetrievalSession, input: OriginalEvidence[], query: string) {
+    const key = (item: Citation) => `${item.documentId}:${item.indexRevisionId}:${item.location?.page}`;
+    const tried = new Set<string>();
+    const sections: OriginalEvidence[] = [];
+    for (const seed of input) {
+      if (!/\.pdf$/i.test(seed.filename) || !seed.location?.page ||
+          seed.location?.contentType !== "native" || seed.location.table || seed.sourceSegments ||
+          tried.has(key(seed))) continue;
+      // A child window may contain the heading but miss its leading ordinal.
+      if (!pdfSectionQueryMayMatch(seed.text, query)) continue;
+      const page = seed.location.page;
+      const nearby = session.chunks.filter(c =>
+        c.documentId === seed.documentId && c.indexRevisionId === seed.indexRevisionId &&
+        c.location?.page >= page && c.location?.page <= page + 5 && c.location?.contentType === "native",
+      ).map(c => this.citation(session, c, seed.score));
+      const section = pdfSectionEvidence(seed, nearby, query);
+      if (!section) continue;
+      tried.add(key(seed));
+      sections.push(this.original(section));
+      if (sections.length === 2) break;
+    }
+    return [
+      ...sections,
+      ...input.filter(item => !sections.some(section => item.documentId === section.documentId &&
+        item.indexRevisionId === section.indexRevisionId && !item.location?.table &&
+        (item.evidenceId === section.evidenceId ||
+          focusedPdfSectionQuery(query, section.sectionTitle!) && section.sourceSegments!.some(part =>
+          item.location?.page === part.location.page &&
+          part.location.start < item.location.end && part.location.end > item.location.start)))),
+    ];
   }
 
   original(source: Citation): OriginalEvidence {
@@ -356,6 +404,19 @@ export class RetrievalService {
       }
     }
     // 图片描述的上下文作为独立原文证据展开，避免给合成文字伪造连续偏移。
+    // Follow the same recorded relationship from a matching caption back to its equation.
+    const nativeHits = evidence.filter(s => s.location?.contentType === "native");
+    if (expandContext && nativeHits.length) {
+      for (const formula of chunks) {
+        if (formula.location?.formula?.status !== "verified" || included.has(formula.id)) continue;
+        const ranges = formula.retrievalMetadata?.contextRanges;
+        if (!Array.isArray(ranges)) continue;
+        const hit = nativeHits.find(s => s.documentId === formula.documentId &&
+          s.indexRevisionId === formula.indexRevisionId && s.location?.page === formula.location.page &&
+          ranges.some(r => r.start < s.location!.end && r.end > s.location!.start));
+        if (hit) add(formula, hit.score);
+      }
+    }
     for (const source of [...evidence]) {
       if (!source.location?.regionImage) continue;
       const visual = chunks.find((c) => c.id === source.chunkId);
@@ -417,6 +478,7 @@ export class RetrievalService {
         ),
       ),
     );
+    const tableEvidence: Citation[] = [];
     if (linked.size)
       for (const chunk of session.chunks) {
         const source = this.citation(session, chunk, input[0]?.score || 0);
@@ -428,7 +490,7 @@ export class RetrievalService {
           )
         )
           continue;
-        evidence.push(
+        tableEvidence.push(
           ...splitTableSource(source).filter(
             (s) =>
               s.location?.table &&
@@ -438,9 +500,33 @@ export class RetrievalService {
           ),
         );
       }
+    const overlapsNativeTable = (source: Citation) => {
+      const loc = source.location;
+      const box = loc?.regionImage?.bbox;
+      if (loc?.contentType !== "table" || !box) return false;
+      return tableEvidence.some((native) => {
+        const table = native.location?.table;
+        if (!table || native.documentId !== source.documentId ||
+            native.indexRevisionId !== source.indexRevisionId || native.location?.page !== loc.page) return false;
+        const b = table.bbox;
+        const overlap = Math.max(0, Math.min(b[2], box[2]) - Math.max(b[0], box[0])) *
+          Math.max(0, Math.min(b[3], box[3]) - Math.max(b[1], box[1]));
+        if (overlap < 0.8 * (box[2] - box[0]) * (box[3] - box[1])) return false;
+        const boxes = tableEvidence.flatMap((part) =>
+          part.documentId === native.documentId && part.indexRevisionId === native.indexRevisionId &&
+          part.location?.page === loc.page && part.location.table?.id === table.id
+            ? (part.location.anchors || []).filter((a) => a.kind === "native").flatMap((a) => a.rects)
+            : []);
+        return [table.columns, table.rows].every((edges, axis) => edges.slice(1).every((end, i) =>
+          boxes.some(r => {
+            const center = (r[axis] + r[axis + 2]) / 2;
+            return center >= edges[i] && center <= end;
+          })));
+      });
+    };
     return [
       ...new Map(
-        evidence.map((source) => {
+        [...tableEvidence, ...evidence.filter((source) => !overlapsNativeTable(source))].map((source) => {
           const original = this.original(source);
           return [original.evidenceId, original] as const;
         }),
@@ -519,6 +605,7 @@ export class RetrievalService {
             s.filename +
             (s.location?.page ? " 第" + s.location.page + "页" : "") +
             (s.sectionTitle ? " · " + s.sectionTitle : "") +
+            (s.location?.formula?.status === "verified" ? " · 已核对的公式转写" : "") +
             "\n" +
             s.text,
         )

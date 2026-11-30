@@ -7,6 +7,80 @@ import { overviewCovered } from "../src/modules/agent/evidence/agent-evidence";
 import { HistoryService } from "../src/modules/history/history.service";
 
 const retrieval = new RetrievalService({} as any, {} as any, {} as any, {} as any);
+
+it("repairs false inline paragraphs and overlapping windows into one complete sentence with exact source boxes", async () => {
+  const fragments = [
+    ["其他内容。", 0.1, 0.15, 0.4],
+    ["电子传递将光能转化为化学能，以", 0.2, 0.15, 0.52],
+    ["NADPH", 0.2, 0.525, 0.58],
+    ["和", 0.2, 0.585, 0.6],
+    ["ATP", 0.2, 0.605, 0.64],
+    ["的形式储存", 0.2, 0.645, 0.78],
+    ["起来。", 0.225, 0.15, 0.22],
+    ["另一句。", 0.225, 0.22, 0.35],
+  ] as const;
+  const source = fromLines(
+    fragments.map(([text, y, x, right]) => ({
+      text,
+      page: 5,
+      y,
+      box: [x, y, right, y + 0.02],
+    })),
+  );
+  // The wrapped line is an ordinary soft break, with legacy blank paragraphs inside a line.
+  const wrapped = source.text.indexOf("\n\n起来");
+  source.text = source.text.slice(0, wrapped) + source.text.slice(wrapped + 1);
+  for (const a of source.location!.anchors!.slice(-2)) {
+    a.start--;
+    a.end--;
+  }
+  source.location!.end--;
+  const overlap = structuredClone(source);
+  overlap.chunkId = 19;
+  overlap.location!.anchors = overlap.location!.anchors!.slice(2);
+  overlap.location!.start = overlap.location!.anchors[0].start;
+  overlap.text = source.text.slice(overlap.location!.start - source.location!.start);
+  const packed = await retrieval.pack([source, overlap], 10000);
+  const matching = packed.sources.filter((s) => s.text.includes("NADPH"));
+  expect(matching).toHaveLength(1);
+  const hit = matching[0];
+  expect(hit.text.replace(/\s/g, "")).toBe(
+    "电子传递将光能转化为化学能，以NADPH和ATP的形式储存起来。",
+  );
+  expect(hit.text).not.toContain("\n\n");
+  expect(hit.location!.anchors!.map((a) => a.rects)).toEqual(
+    source.location!.anchors!.slice(1, -1).map((a) => a.rects),
+  );
+  expect(hit.chunkIds).toEqual([4, 19]);
+  for (const part of hit.sourceSegments!) {
+    expect(part.text).toBe(source.text.slice(part.location.start - 100, part.location.end - 100));
+  }
+  const again = await retrieval.pack(packed.sources, 10000);
+  expect(again.sources.map((s) => s.evidenceId)).toEqual(packed.sources.map((s) => s.evidenceId));
+});
+
+it("joins consecutive legacy paragraph-only chunks when the two separator offsets are outside both chunks", async () => {
+  const source = fromLines([
+    { text: "能量以", page: 5, y: 0.2, box: [0.1, 0.2, 0.23, 0.22] },
+    { text: "NADPH", page: 5, y: 0.2, box: [0.235, 0.2, 0.3, 0.22] },
+    { text: "的形式储存。", page: 5, y: 0.2, box: [0.305, 0.2, 0.45, 0.22] },
+  ]);
+  const partials = source.location!.anchors!.map((anchor, i) => ({
+    ...source,
+    chunkId: i + 1,
+    text: source.text.slice(anchor.start - 100, anchor.end - 100),
+    location: {
+      ...source.location!,
+      ...{ start: anchor.start, end: anchor.end },
+      page: 5,
+      paragraph: i + 1,
+      anchors: [anchor],
+    },
+  }));
+  const packed = await retrieval.pack(partials, 10000);
+  expect(packed.sources.map((s) => s.text.replace(/\s/g, ""))).toEqual(["能量以NADPH的形式储存。"]);
+  expect(packed.sources[0].sourceSegments?.map((p) => p.text)).toEqual(partials.map((p) => p.text));
+});
 function fixture() {
   // PDF storage order differs from the physical order: performance is stored first.
   const lines = [

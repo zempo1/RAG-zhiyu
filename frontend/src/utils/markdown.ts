@@ -1,5 +1,7 @@
 import MarkdownIt from "markdown-it";
 import hljs from "highlight.js";
+import { mathMarkdown } from "./math-markdown";
+import "katex/dist/katex.min.css";
 import "highlight.js/styles/atom-one-dark.css";
 
 const md: MarkdownIt = new MarkdownIt({
@@ -19,7 +21,7 @@ const md: MarkdownIt = new MarkdownIt({
 
     return '<pre class="hljs"><code>' + md.utils.escapeHtml(str) + "</code></pre>";
   },
-});
+}).use(mathMarkdown);
 
 // Keep wide tables scrollable on their own, without moving the surrounding answer.
 md.renderer.rules.table_open = (tokens, index, options, _env, renderer) =>

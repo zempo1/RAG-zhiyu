@@ -388,17 +388,27 @@ export class IndexingService {
         ...(doc.activeVersionId !== version.id ? { filename: version.filename } : {}),
       });
       await tx.save("indexRevisions", { id: revision.id, status: "published" });
+      const latest = await tx.get("tasks", task.id);
       await tx.save("tasks", {
         id: task.id,
         status: "completed",
         stage: "completed",
         completed: content.count,
         total: content.count,
+        payload: {
+          ...latest?.payload,
+          indexMetrics: {
+            ...content.metrics,
+            chunks: content.count,
+            workerMs: Date.now() - started,
+            acceptedToReadyMs: indexWallTime(now()) - indexWallTime(task.createdAt),
+          },
+        },
         executionToken: null,
         updatedAt: now(),
       });
     });
-    if (content.metrics)
+    if (version.originalPath && /\.pdf$/i.test(version.filename))
       this.logger.log(
         JSON.stringify({
           event: "pdf-index-published",
@@ -487,12 +497,14 @@ export class IndexingService {
     const context: ParseContext = {
       taskId: task.id,
       attempt: task.attempts,
-      modelAttempt: async (event) => {
+      modelAttempt: async (event, verification = false) => {
         await this.withExecution(task, token, async (tx) => {
           const latest = (await tx.get("tasks", task.id))!;
           const d = { ...(latest.payload?.indexDiagnostics || {}) };
-          if (event.phase === "start") d.modelCalls = (d.modelCalls || 0) + 1;
-          else {
+          if (event.phase === "start") {
+            d.modelCalls = (d.modelCalls || 0) + 1;
+            if (verification) d.formulaVerificationCalls = (d.formulaVerificationCalls || 0) + 1;
+          } else {
             d.modelElapsedMs = (d.modelElapsedMs || 0) + event.elapsedMs;
             if (event.usage) {
               d.inputTokens = (d.inputTokens || 0) + event.usage.inputTokens;
@@ -535,6 +547,7 @@ export class IndexingService {
     const batchSize = profile.provider !== "local" ? REMOTE_EMBEDDING_BATCH_SIZE : 16;
     const concurrency = profile.provider !== "local" ? REMOTE_EMBEDDING_CONCURRENCY : 1;
     const metrics = {
+      parseWaitMs: 0,
       chunkMs: 0,
       embeddingBatchMs: 0,
       embeddingBatches: 0,
@@ -658,9 +671,11 @@ export class IndexingService {
     let textOffset = 0;
     try {
       await update("parsing", 0, null, true);
+      let waitStarted = Date.now();
       const parts = await this.parseParts(version, context, pdf);
       const tokenizer = new TokenizerService(this.config);
       for await (const part of parts) {
+        metrics.parseWaitMs += Date.now() - waitStarted;
         checkPending();
         const chunkStarted = Date.now();
         const blocks = revision.modelProfile
@@ -673,7 +688,9 @@ export class IndexingService {
           batch.push(block);
           if (batch.length === batchSize) await submit();
         }
+        waitStarted = Date.now();
       }
+      metrics.parseWaitMs += Date.now() - waitStarted;
       parseDone = true;
       counters.embedding.total = counters.indexing.total = count + batch.length;
       if (!counters.indexing.total) throw new ApiError(400, "文档未提取到有效片段");
@@ -699,7 +716,7 @@ export class IndexingService {
         }
       });
       await update("indexing", count, count, true);
-      return { text: pages.join("\n"), count, metrics: pdf ? metrics : undefined };
+      return { text: pages.join("\n"), count, metrics };
     } catch (error) {
       failure ||= error;
       // 失败时先收敛已发请求，等待期间仍可检测删除或任务取代。

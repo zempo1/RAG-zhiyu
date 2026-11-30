@@ -20,6 +20,11 @@ const inside = (box: RegionBox, table: PdfTableLocation) => {
 export function splitTableSource<T extends Citation>(source: T): T[] {
   const location = source.location,
     regions = tableRegions(source);
+  if (location?.table && source.tableRegions?.length) {
+    const replacement = regions.find(({ page, table }) =>
+      page === location.page && table.bbox.every((edge, i) => Math.abs(edge - location.table!.bbox[i]) < 0.006));
+    if (replacement) return [{ ...source, location: { ...location, table: replacement.table } }];
+  }
   if (
     source.sourceSegments ||
     location?.table ||
@@ -92,7 +97,9 @@ function cellText(cell: { box: RegionBox; text: string }[]) {
         )
         .join(""),
     )
-    .join(" ")
+    .join("\n")
+    .replace(/([\p{Script=Han}，。、；：])\n(?=\p{Script=Han})/gu, "$1")
+    .replace(/\n/g, " ")
     .trim();
 }
 

@@ -225,6 +225,28 @@ async function history(page: Page) {
   await page.getByText("阅读历史", { exact: true }).click();
 }
 
+test("历史公式引用用重新核对的整张位图边界覆盖旧细框", async ({ page }) => {
+  const item = source();
+  const ref = { versionId: 11, page: 2, regionId: "a".repeat(24), profile: "b".repeat(64) };
+  await fixture(page, { citations: [source(1, 2, { location: {
+    ...item.location, contentType: "formula", regionImage: { ...ref, bbox: [0.08, 0.25, 0.32, 0.38], kind: "region" },
+    anchors: [{ ...item.location.anchors[0], kind: "region", rects: [[0.15, 0.31, 0.25, 0.32]] }],
+  } })] });
+  await page.route("**/formula-bounds?*", route =>
+    route.fulfill({ json: { data: { rect: [0.1, 160 / 600, 0.3, 220 / 600] } } }));
+  await history(page);
+  await page.locator('[data-citation="1"]').click();
+  const highlight = page.locator('.page[data-page-number="2"] .citation-highlight');
+  await expect(highlight).toHaveCount(1);
+  await expect.poll(() => highlight.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    const canvas = el.closest(".page")!.querySelector("canvas")!.getBoundingClientRect();
+    return [box.left - canvas.left, box.top - canvas.top, box.width, box.height].map(
+      (n, i) => Math.round(100 * n / (i % 2 ? canvas.height : canvas.width)),
+    );
+  })).toEqual([10, 27, 20, 10]);
+});
+
 test("文件名打开真实 PDF、连续 canvas 和可选择文字层，关闭恢复工作台且不激活来源", async ({
   page,
 }) => {
@@ -253,6 +275,24 @@ test("文件名打开真实 PDF、连续 canvas 和可选择文字层，关闭�
   expect(state.activated).toBe(0);
   await reader.getByRole("button", { name: "关闭阅读器" }).click();
   await expect(page.locator(".workbench")).toBeVisible();
+});
+
+test("切换引用只滚动 PDF，工作台顶部保持原位", async ({ page }) => {
+  await page.setViewportSize({ width: 1526, height: 694 });
+  await fixture(page);
+  await history(page);
+  // 根页面可滚动时，阅读器的定位也应限制在自己的视口内。
+  await page.addStyleTag({ content: "body { padding-bottom: 120px; }" });
+  const header = page.locator(".sidebar-header");
+  const top = await header.evaluate(el => el.getBoundingClientRect().top);
+  for (const [citation, pdfPage] of [[1, 2], [2, 3]]) {
+    await page.locator(`[data-citation="${citation}"]`).click();
+    const highlight = page.locator(`.page[data-page-number="${pdfPage}"] .citation-highlight`).first();
+    await expect(highlight).toBeInViewport();
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    expect(await header.evaluate(el => el.getBoundingClientRect().top)).toBe(top);
+    await expect(page.getByRole("button", { name: "关闭阅读器" })).toBeInViewport({ ratio: 1 });
+  }
 });
 
 test("引用等待正确页并分别高亮，缩放旋转保持对齐，全文搜索生效", async ({ page }) => {
