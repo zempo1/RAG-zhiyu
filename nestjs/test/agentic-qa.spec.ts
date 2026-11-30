@@ -259,6 +259,27 @@ it("renews a live execution while it waits for a tool or model without checkpoin
   }
 });
 
+it("persists a safe planning failure reason in the interrupted conversation", async () => {
+  const p = await fixture();
+  try {
+    const { task, token } = await p.service.begin(1, p.input);
+    await p.store.save("tasks", { id: task.id, stage: "plan" });
+    await p.service.fail(
+      task.id,
+      token!,
+      Object.assign(new Error("private provider details"), { status: 503 }),
+    );
+    const failed = (await p.store.get("tasks", task.id))!;
+    const message = await p.store.get("messages", failed.payload.messageId);
+    expect(message?.content).toContain("规划");
+    expect(message?.content).toContain("模型服务暂时不可用");
+    expect(message?.content).not.toContain("private provider details");
+    expect(failed.error).toBe(message?.content);
+  } finally {
+    await p.cleanup();
+  }
+});
+
 it("cancel clears ownership and records an interrupted history message", async () => {
   const p = await fixture();
   try {

@@ -16,6 +16,7 @@ def test_layout_coordinates_labels_and_invalid_boxes():
         {'label': 'novel_label', 'coordinate': [0, 0, 10, 20], 'score': 0.6},
         {'label': 'footnote', 'coordinate': [0, 80, 50, 90], 'score': 0.8},
         {'label': 'formula_number', 'coordinate': [80, 50, 90, 60], 'score': 0.9},
+        {'label': 'formula', 'coordinate': [20, 50, 70, 60], 'score': 0.9},
         {'label': 'text', 'coordinate': [20, 20, 10, 10], 'score': 0.5},
     ]}, 100, 100)
     assert result == [{'kind': 'title', 'bbox': [0.1, 0.2, 0.9, 0.8], 'score': 0.91},
@@ -23,7 +24,8 @@ def test_layout_coordinates_labels_and_invalid_boxes():
                       {'kind': 'decoration', 'bbox': [0, 0, 0.02, 0.02], 'score': 0.7},
                       {'kind': 'unknown', 'bbox': [0, 0, 0.1, 0.2], 'score': 0.6},
                       {'kind': 'text', 'bbox': [0, 0.8, 0.5, 0.9], 'score': 0.8},
-                      {'kind': 'caption', 'bbox': [0.8, 0.5, 0.9, 0.6], 'score': 0.9}]
+                      {'kind': 'caption', 'bbox': [0.8, 0.5, 0.9, 0.6], 'score': 0.9},
+                      {'kind': 'formula', 'bbox': [0.2, 0.5, 0.7, 0.6], 'score': 0.9}]
 
 
 def test_ocr_polygon_becomes_normalized_axis_aligned_box():
@@ -42,8 +44,11 @@ def test_raster_classification_preserves_flowchart_and_table_structure():
         boxes.append([x0 / 600, y0 / 240, x1 / 600, y1 / 240])
     assert text_only_candidate(sample, boxes)
 
-    # An unruled table has row-aligned but horizontally separated labels.
-    assert not text_only_candidate(sample, [*boxes, [0.75, boxes[0][1], 0.96, boxes[0][3]]])
+    # One split heading in prose must not send the whole crop to a vision model.
+    second_column = [[0.75, box[1], 0.96, box[3]] for box in boxes]
+    assert text_only_candidate(sample, [*boxes, second_column[1]])
+    # Repeated left and right alignment is evidence of an unruled table.
+    assert not text_only_candidate(sample, [*boxes, *second_column])
     # A grid or node connector still matters even with all labels detected.
     draw.line((190, 56, 190, 113), fill='black', width=2)
     draw.polygon([(184, 100), (196, 100), (190, 113)], fill='black')

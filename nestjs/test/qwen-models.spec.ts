@@ -3,16 +3,21 @@ import { jest } from "@jest/globals";
 import { QualityModelsService } from "../src/modules/rag/retrieval/quality-models.service";
 import { validateConfig } from "../src/config/configuration";
 
-it("defaults to Qwen3.7 and rejects unsupported flash dimensions", () => {
+it("defaults to SiliconFlow BGE-M3 and validates Flash dimensions for DashScope", () => {
   const base = {
     STORAGE_DRIVER: "mysql",
     DB_USER: "test",
     DB_PASSWORD: "test",
     JWT_SECRET: "x".repeat(32),
   };
-  expect(validateConfig(base).EMBEDDING_MODEL).toBe("qwen3.7-text-embedding-flash");
+  expect(validateConfig(base)).toMatchObject({
+    EMBEDDING_PROVIDER: "siliconflow",
+    EMBEDDING_MODEL: "BAAI/bge-m3",
+  });
+  const dashscope = { ...base, EMBEDDING_PROVIDER: "dashscope" };
+  expect(validateConfig(dashscope).EMBEDDING_MODEL).toBe("qwen3.7-text-embedding-flash");
   expect(validateConfig(base).RERANK_MODEL).toBe("qwen3.7-text-rerank");
-  expect(() => validateConfig({ ...base, EMBEDDING_DIMENSIONS: 1536 })).toThrow("仅支持");
+  expect(() => validateConfig({ ...dashscope, EMBEDDING_DIMENSIONS: 1536 })).toThrow("仅支持");
 });
 
 it.each(["qwen3.7-text-rerank", "gte-rerank-v2"])(

@@ -267,7 +267,7 @@ const enabled = process.env.RAG_INTEGRATION === "1";
       expect(revision.modelProfile).toMatchObject({
         provider: "local",
         dimensions: 384,
-        chunkingVersion: "tokens-v1",
+        chunkingVersion: "semantic-v2",
       });
       const indexedChunks = await store.list("chunks", { indexRevisionId: revision.id });
       expect(indexedChunks[0].retrievalMetadata.parentText).toContain("真实来源内容");

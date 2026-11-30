@@ -18,6 +18,7 @@ async function longTable() {
     const xs = [50, 150, 330, 550],
       top = p === 1 ? 640 : 70,
       bottom = p === 3 ? 130 : 730;
+    if (p === 1) pdf.fontSize(10).text("4. Lymphoma comparison", xs[0], 624, { lineBreak: false });
     const ys = p === 2 ? [top, 400, bottom] : [top, top + 30, bottom];
     for (const x of xs) pdf.moveTo(x, top).lineTo(x, bottom).stroke();
     for (const y of ys) pdf.moveTo(xs[0], y).lineTo(xs[3], y).stroke();
@@ -71,13 +72,15 @@ it("lazily repairs an old three-page table from the first page and rechecks owne
     );
     const scope = await service.createScope(1, uploaded.knowledgeBaseId),
       session = await service.open(scope);
-    const seed = session.chunks.find((c) => c.location.page === 1)!;
+    const seed = session.chunks.find((c) => c.text.includes("Lymphoma comparison"))!;
     await backfill.ensure(session, [seed.id]);
     const packed = await service.pack(
       service.expand(session, [{ id: seed.id, score: 1 }], false),
       16000,
     );
     const table = packed.sources.find((s) => s.location?.table)!;
+    expect(table.sectionTitle).toBe("Lymphoma comparison");
+    expect(table.text).not.toContain("Lymphoma comparison");
     expect(table.text).toContain("Last row");
     expect([...new Set(table.location!.anchors!.map((a) => a.page))]).toEqual([1, 2, 3]);
     // A persisted read_document result survives a Worker handoff; session maps do not.

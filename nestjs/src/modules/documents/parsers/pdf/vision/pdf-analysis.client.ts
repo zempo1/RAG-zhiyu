@@ -9,7 +9,7 @@ import { VisionScheduler } from "./vision-scheduler";
 const localInference = new VisionScheduler(1);
 
 export type LayoutKind =
-  "text" | "title" | "table" | "figure" | "caption" | "decoration" | "unknown";
+  "text" | "title" | "table" | "figure" | "formula" | "caption" | "decoration" | "unknown";
 export interface LayoutRegion {
   kind: LayoutKind;
   bbox: RegionBox;
@@ -28,6 +28,7 @@ export interface OcrResult {
   blocks: OcrBlock[];
   manifest: string;
   textOnly?: boolean;
+  classificationReason?: string;
   detectedBoxes?: RegionBox[];
 }
 export interface AnalysisHealth {
@@ -40,6 +41,7 @@ const kinds: readonly string[] = [
   "title",
   "table",
   "figure",
+  "formula",
   "caption",
   "decoration",
   "unknown",
@@ -84,6 +86,9 @@ export function validateOcr(raw: any): OcrResult {
     geometry(row, `blocks[${i}]`);
   }
   if (raw.textOnly !== undefined && typeof raw.textOnly !== "boolean") invalid("textOnly");
+  if (raw.classificationReason !== undefined &&
+      !["text_box_count", "non_line_text_box", "repeated_columns", "ink_density", "continuous_stroke", "uncovered_ink", "prose_like"].includes(raw.classificationReason))
+    invalid("classificationReason");
   if (raw.detectedBoxes !== undefined) {
     if (!Array.isArray(raw.detectedBoxes)) invalid("detectedBoxes");
     raw.detectedBoxes.forEach((bbox: RegionBox, i: number) =>
@@ -94,6 +99,7 @@ export function validateOcr(raw: any): OcrResult {
     blocks: raw.blocks,
     manifest: manifest(raw.manifest),
     textOnly: raw.textOnly,
+    classificationReason: raw.classificationReason,
     detectedBoxes: raw.detectedBoxes,
   };
 }

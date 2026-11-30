@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
-import type { ParsedBlock, ParsedDocument, PdfTableLocation, RegionBox } from "../../parsed-document";
+import type {
+  ParsedBlock,
+  ParsedDocument,
+  PdfTableLocation,
+  RegionBox,
+} from "../../parsed-document";
 import type { TextPosition } from "./pdf-layout";
 import { sliceSourceLocation } from "./source-anchors";
 
@@ -30,6 +35,7 @@ export function detectPdfTableGrids(
   ops: any,
   viewport: any,
   pageNumber: number,
+  texts: TextPosition[] = [],
 ): PdfTableLocation[] {
   let matrix: Matrix = [1, 0, 0, 1, 0, 0];
   const stack: Matrix[] = [];
@@ -179,8 +185,8 @@ export function detectPdfTableGrids(
           remaining.delete(segment);
         }
     const columns = clustered(group.filter((s) => !s.horizontal).map((s) => s.at));
-    const rows = clustered(group.filter((s) => s.horizontal).map((s) => s.at));
-    if (columns.length < 3 || rows.length < 3) continue;
+    let rows = clustered(group.filter((s) => s.horizontal).map((s) => s.at));
+    if (columns.length < 3 || rows.length < 2) continue;
     const bbox: RegionBox = [columns[0], rows[0], columns.at(-1)!, rows.at(-1)!];
     if (
       Math.max(bbox[2] - bbox[0], bbox[3] - bbox[1]) < 0.12 ||
@@ -189,6 +195,12 @@ export function detectPdfTableGrids(
       rows.some((y) => y < 0 || y > 1)
     )
       continue;
+    if (rows.length === 2 &&
+        rows.some(y => !group.some(s => s.horizontal && Math.abs(s.at - y) <= TOLERANCE &&
+          s.start <= bbox[0] + TOLERANCE && s.end >= bbox[2] - TOLERANCE))) continue;
+    const inferred = refineTableRows(rows, columns, bbox, texts);
+    if (rows.length === 2 && inferred.length < 3) continue;
+    rows = inferred;
     // Each boundary must span the grid. Fragmentary chart axes are insufficient evidence.
     if (
       columns.some((x) => {
@@ -211,9 +223,53 @@ export function detectPdfTableGrids(
       .digest("hex")
       .slice(0, 20);
     const id = `pdf-table:${pageNumber}:${identity}`;
-    grids.push({ id, groupId: id, bbox, columns, rows });
+    grids.push({ id, groupId: id, bbox, columns, rows, ...nearbyTableTitle(texts, bbox) });
   }
   return grids.sort((a, b) => a.bbox[1] - b.bbox[1] || a.bbox[0] - b.bbox[0]);
+}
+
+function nearbyTableTitle(texts: TextPosition[], bbox: RegionBox) {
+  const items = texts.filter(({ text, bbox: b }) => text.trim() &&
+    b[3] <= bbox[1] + 0.001 && bbox[1] - b[3] <= 0.022 &&
+    b[0] >= bbox[0] - 0.025 && b[2] <= bbox[2] + 0.025);
+  if (!items.length) return;
+  const last = items.reduce((a, b) => a.bbox[3] >= b.bbox[3] ? a : b);
+  const line = items.filter(item => Math.abs(item.bbox[3] - last.bbox[3]) <= 0.005)
+    .sort((a, b) => a.bbox[0] - b.bbox[0]);
+  const title = line.map(item => item.text.trim()).join("").replace(/^\d+\s*[、.．)）]\s*/, "");
+  if (title.length < 4 || title.length > 80 || /[。；;]$/.test(title) || line[0].bbox[0] > bbox[0] + 0.04) return;
+  const titleBox: RegionBox = [line[0].bbox[0], Math.min(...line.map(x => x.bbox[1])),
+    Math.max(...line.map(x => x.bbox[2])), Math.max(...line.map(x => x.bbox[3]))];
+  return { title, titleBox };
+}
+
+function refineTableRows(rows: number[], columns: number[], bbox: RegionBox, texts: TextPosition[]) {
+  const lines = new Map<number, TextPosition[][]>();
+  for (const item of texts.filter(t => t.text.trim()).sort((a, b) => a.bbox[1] - b.bbox[1])) {
+    const [x0, y0, x1, y1] = item.bbox;
+    const y = (y0 + y1) / 2, x = (x0 + x1) / 2;
+    if (y <= bbox[1] || y >= bbox[3] || x <= bbox[0] || x >= bbox[2]) continue;
+    const col = columns.findIndex((v, i) => x >= v && x < columns[i + 1]);
+    if (col < 0 || x0 < columns[col] - 0.008 || x1 > columns[col + 1] + 0.008) continue;
+    const key = [...lines.keys()].find(value => Math.abs(value - y) < (y1 - y0) * 0.4) ?? y;
+    const line = lines.get(key) ?? columns.slice(1).map(() => [] as TextPosition[]);
+    line[col].push(item);
+    lines.set(key, line);
+  }
+  const added: number[] = [];
+  const ordered = [...lines.entries()].sort(([a], [b]) => a - b);
+  for (let i = 1; i < ordered.length; i++) {
+    const [y, line] = ordered[i], [previousY, previous] = ordered[i - 1];
+    if (line.some(cell => !cell.length) || previous.some(cell => !cell.length) ||
+        rows.some(edge => edge > previousY && edge < y)) continue;
+    const wrapped = previous.some((cell, col) => {
+      const last = [...cell].sort((a, b) => b.bbox[2] - a.bbox[2])[0];
+      return /[，、,（(：:]$/.test(last.text.trim()) ||
+        columns[col + 1] - last.bbox[2] < 0.009;
+    });
+    if (!wrapped) added.push((previousY + y) / 2);
+  }
+  return [...rows, ...added].sort((a, b) => a - b);
 }
 
 /** Absolute edges as well as relative column widths must agree; adjacent layouts alone do not link. */
@@ -335,7 +391,7 @@ function obstructed(
       ),
   );
 }
-function firstRow(page: ParsedDocument, table: PdfTableLocation): string[] {
+export function tableHeaderCells(page: ParsedDocument, table: PdfTableLocation): string[] {
   const cells = table.columns.slice(1).map(() => "");
   const anchors = tableBlocks(page)
     .filter((block) => block.location.table!.id === table.id)
@@ -348,8 +404,7 @@ function firstRow(page: ParsedDocument, table: PdfTableLocation): string[] {
       (edge, i) =>
         i < cells.length && x >= edge - TOLERANCE && x <= table.columns[i + 1] + TOLERANCE,
     );
-    if (col >= 0)
-      cells[col] += page.text.slice(anchor.start, anchor.end).replace(/\s/g, "").toLowerCase();
+    if (col >= 0) cells[col] += page.text.slice(anchor.start, anchor.end);
   }
   return cells;
 }
@@ -374,8 +429,9 @@ export function linkAdjacentPageTables(previous: ParsedDocument, next: ParsedDoc
     obstructed(next, right, false, previous)
   )
     return;
-  const header = firstRow(previous, left),
-    candidate = firstRow(next, right);
+  const normalizeCell = (cell: string) => cell.replace(/\s/g, "").toLowerCase();
+  const header = tableHeaderCells(previous, left).map(normalizeCell),
+    candidate = tableHeaderCells(next, right).map(normalizeCell);
   const repeatedLabels = header.filter((cell, i) => cell && cell === candidate[i]).length;
   if (
     repeatedLabels >= 2 ||
@@ -390,6 +446,7 @@ export function linkAdjacentPageTables(previous: ParsedDocument, next: ParsedDoc
       block.location.table = {
         ...block.location.table!,
         groupId: left.groupId,
+        title: left.title ?? right.title,
         continuedFrom: from,
       };
 }

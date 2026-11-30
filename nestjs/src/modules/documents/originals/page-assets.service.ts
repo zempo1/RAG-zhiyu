@@ -4,7 +4,7 @@ import { readFile, rm } from "node:fs/promises";
 import { join, resolve, relative, isAbsolute } from "node:path";
 import { Store } from "../../../persistence/store";
 import { ApiError } from "../../../common/api-error";
-import { PageImageRef, RegionImageRef } from "../parsers/parsed-document";
+import { PageImageRef, RegionImageRef, RegionBox } from "../parsers/parsed-document";
 import { Citation } from "../../rag/citations/citations";
 import { VisionImage } from "../../llm/llm.service";
 
@@ -46,7 +46,7 @@ export class PageAssetsService {
   }
 
   async image(userId: number, documentId: number, ref: PageImageRef): Promise<Buffer> {
-    return this.readImage(userId, documentId, ref, `${ref.page}.png`);
+    return this.readAsset(userId, documentId, ref, `${ref.page}.png`);
   }
 
   async regionImage(
@@ -55,10 +55,27 @@ export class PageAssetsService {
     ref: Pick<RegionImageRef, "versionId" | "page" | "profile" | "regionId">,
   ): Promise<Buffer> {
     if (!/^[a-f0-9]{24}$/.test(ref.regionId)) throw new ApiError(400, "图片区域标识无效");
-    return this.readImage(userId, documentId, ref, `${ref.page}-${ref.regionId}.png`);
+    return this.readAsset(userId, documentId, ref, `${ref.page}-${ref.regionId}.png`);
   }
 
-  private async readImage(
+  async formulaBounds(userId: number, documentId: number,
+    ref: Pick<RegionImageRef, "versionId" | "page" | "profile" | "regionId">,
+  ): Promise<{ rect: RegionBox | null }> {
+    if (!/^[a-f0-9]{24}$/.test(ref.regionId)) throw new ApiError(400, "图片区域标识无效");
+    const bytes = await this.readAsset(userId, documentId, ref, `${ref.page}-${ref.regionId}.json`);
+    const cache = JSON.parse(bytes.toString("utf8"));
+    const block = cache.blocks?.length === 1 && cache.blocks[0];
+    const rect = block?.sourceBox;
+    if (cache.formulaGeometryVersion !== 4 || block?.type !== "formula" ||
+      cache.image?.regionId !== ref.regionId || cache.image?.page !== ref.page ||
+      cache.image?.versionId !== ref.versionId || cache.image?.profile !== ref.profile ||
+      !Array.isArray(rect) || rect.length !== 4 ||
+      !rect.every(n => Number.isFinite(n) && n >= 0 && n <= 1) || rect[2] <= rect[0] || rect[3] <= rect[1])
+      return { rect: null };
+    return { rect: rect as RegionBox };
+  }
+
+  private async readAsset(
     userId: number,
     documentId: number,
     ref: PageImageRef,

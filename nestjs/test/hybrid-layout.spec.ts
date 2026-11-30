@@ -215,6 +215,16 @@ describe("hybrid PDF layout", () => {
     expect(await run("text")).toEqual([]);
     expect(calls).toEqual([]);
   });
+  it("retains the model's formula bounds on a scan", async () => {
+    regions = [{ kind: "formula", bbox: [0.2, 0.4, 0.65, 0.46], score: 0.95 }];
+    const [formula] = await run("scan");
+    expect(formula).toMatchObject({
+      recognition: "vision",
+      formula: true,
+      inkBox: regions[0].bbox,
+    });
+    expect(formula.bbox[1]).toBeGreaterThan(0.38);
+  });
   it("does not confuse contiguous prose fragments aligned with a spaced title for table columns", async () => {
     expect(await run("prose-fragments")).toEqual([]);
     expect(calls).toEqual([]);

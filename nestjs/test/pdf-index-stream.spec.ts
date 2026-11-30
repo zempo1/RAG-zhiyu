@@ -137,6 +137,9 @@ it("embeds while pages are still being parsed and publishes ordered global offse
     await p.indexing.process(p.accepted.taskId);
     expect(batches).toEqual([10, 10, 3]);
     expect(peak).toBe(2);
+    const task = await p.store.get("tasks", p.accepted.taskId);
+    expect(task?.payload.indexMetrics).toMatchObject({ chunks: 23, embeddingBatches: 3 });
+    expect(task?.payload.indexMetrics.acceptedToReadyMs).toBeGreaterThanOrEqual(0);
     expect((await p.tasks.get(p.accepted.taskId, 1)).indexProgress).toEqual({
       pages: { completed: 22, total: 22 },
       regions: { completed: 0, total: 0 },

@@ -116,7 +116,7 @@ export interface Citation {
       rects: [number, number, number, number][];
       kind: "native" | "ocr" | "region";
     }[];
-    contentType?: "native" | "ocr" | "table" | "figure";
+    contentType?: "native" | "ocr" | "table" | "figure" | "formula";
     pageImage?: { versionId: number; page: number; profile: string };
     regionImage?: {
       versionId: number;
@@ -138,6 +138,12 @@ export const getCitationPageImage = (source: Citation, signal?: AbortSignal) => 
     { params: { profile: image.profile }, responseType: "blob", signal },
   );
 };
+export function getFormulaBounds(documentId: number, ref: NonNullable<NonNullable<Citation["location"]>["regionImage"]>, signal: AbortSignal) {
+  return request.get<unknown, { rect: [number, number, number, number] | null }>(
+    `/api/documents/${documentId}/versions/${ref.versionId}/pages/${ref.page}/regions/${ref.regionId}/formula-bounds`,
+    { params: { profile: ref.profile }, signal, silentError: true },
+  );
+}
 export const listKnowledgeBases = () => request.get<any, KnowledgeBase[]>("/api/knowledge-bases");
 export const createKnowledgeBase = (name: string, description = "") =>
   request.post<any, KnowledgeBase>("/api/knowledge-bases", {

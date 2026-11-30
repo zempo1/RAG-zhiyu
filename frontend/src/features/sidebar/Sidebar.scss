@@ -1,4 +1,4 @@
-.sidebar {
+.document-sidebar {
   width: 300px;
   flex-shrink: 0;
   background-color: var(--bg-sidebar);
@@ -263,7 +263,6 @@
       display: flex;
       align-items: center;
       gap: 12px;
-      padding: 12px;
       border-radius: 12px;
       white-space: nowrap;
       flex: 1;

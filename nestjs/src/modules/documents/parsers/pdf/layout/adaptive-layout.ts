@@ -8,6 +8,7 @@ import {
   hasPdfGraphics,
   locateRegions,
   PdfRegion,
+  rankedRegionContext,
   textPositions,
   TextPosition,
 } from "./pdf-layout";
@@ -29,8 +30,8 @@ export interface AdaptivePdfRegion extends PdfRegion {
   /** Expected text geometry in normalized page coordinates, before crop padding. */
   ocrExpectedBoxes?: RegionBox[];
 }
-const VERSION = "adaptive-layout-v1";
-const NATIVE_REGION_VERSION = "native-regions-v3-content-routing";
+const VERSION = "adaptive-layout-v2-formulas";
+const NATIVE_REGION_VERSION = "native-regions-v4-ranked-context";
 const hash = (v: string | Buffer) => createHash("sha256").update(v).digest("hex");
 const area = (b: RegionBox) => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
 const intersection = (a: RegionBox, b: RegionBox) =>
@@ -51,7 +52,7 @@ const pad = (b: RegionBox, p: number): RegionBox => [
 ];
 const readable = (s: string) => s.trim().length > 0 && !/[\uFFFD\x00-\x08]/.test(s);
 const textKind = (r: LayoutRegion) => ["text", "title", "caption"].includes(r.kind);
-const visualKind = (r: LayoutRegion) => ["figure", "table", "unknown"].includes(r.kind);
+const visualKind = (r: LayoutRegion) => ["figure", "table", "formula", "unknown"].includes(r.kind);
 
 function outsideTable(box: RegionBox, table: RegionBox): RegionBox[] {
   if (!intersection(box, table)) return [box];
@@ -341,10 +342,12 @@ export async function locateAdaptiveRegions(
   );
   if (!native.trim() && !hasGraphics && !list.fnArray.some((op: number) => textPaint.has(op))) {
     await check(scope);
+    scope.layoutRoute?.("blank_page");
     return [];
   }
   if (readable(native) && !hasGraphics && !tableSuspicion(texts)) {
     await check(scope);
+    scope.layoutRoute?.("native_text");
     return [];
   }
   // This lock ends before model rendering starts. locateRegions itself must never run under a nested lock.
@@ -355,21 +358,38 @@ export async function locateAdaptiveRegions(
       }, scope.signal)
     : [];
   await check(scope);
-  if (readable(native) && !geometry.length && !tableSuspicion(texts)) return [];
+  if (readable(native) && !geometry.length && !tableSuspicion(texts)) {
+    scope.layoutRoute?.("native_text_after_geometry");
+    return [];
+  }
   if (nativeRegionsReady(list, ops, native, texts, geometry)) {
+    scope.layoutRoute?.("native_graphics");
     return groupNearbyCrops(geometry, ([x0, y0, x1, y1], limit) =>
       pdfRegionScale(viewport.width * (x1 - x0), viewport.height * (y1 - y0), limit),
-    ).map((region) => ({
-      ...region,
-      recognition: region.rasterOnly ? "classify" : "vision",
-      analysisProfile: NATIVE_REGION_VERSION,
-    }));
+    ).map((region) => {
+      const ink = region.inkBox!;
+      // A single inline bitmap may be a displayed formula. Keep prose outside the pixels
+      // and let the visual model distinguish equations from other narrow graphics.
+      const narrowImage =
+        region.rasterOnly &&
+        ink[3] - ink[1] < 0.09 &&
+        (ink[2] - ink[0]) * viewport.width > 3 * (ink[3] - ink[1]) * viewport.height;
+      return {
+        ...region,
+        ...(narrowImage ? { bbox: pad(ink, 0.006) } : {}),
+        ...rankedRegionContext(texts, ink),
+        recognition: region.rasterOnly && !narrowImage ? "classify" : "vision",
+        routeReason: narrowImage ? "narrow_raster" : region.rasterOnly ? "raster_object" : "vector_graphics",
+        analysisProfile: NATIVE_REGION_VERSION,
+      };
+    });
   }
+  scope.layoutRoute?.("local_layout");
   const result = await layout(document, page, scope, client);
   await check(scope);
   const model = result.regions;
   const profile = hash(
-    JSON.stringify({ version: "adaptive-regions-v2-native-tables", manifest: result.manifest }),
+    JSON.stringify({ version: "adaptive-regions-v3-formulas", manifest: result.manifest }),
   );
   const seeds: AdaptivePdfRegion[] = [];
   const add = (bbox: RegionBox, recognition: AdaptivePdfRegion["recognition"], reason?: string) => {
@@ -401,11 +421,13 @@ export async function locateAdaptiveRegions(
         raster ? "classify" : "vision",
         r.kind === "unknown" ? "版面检测无法确定区域类型" : undefined,
       );
+      seeds.at(-1)!.routeReason = `layout_${r.kind}`;
       if (r.kind === "table") {
         const seed = seeds.at(-1)!;
         seed.table = true;
         if (nativeOnly) seed.nativeTable = nativeTableMarkdown(texts, pad(r.bbox, 0.008));
       }
+      if (r.kind === "formula") Object.assign(seeds.at(-1)!, { formula: true, inkBox: r.bbox });
     } else if (r.kind === "decoration" && r.score < 0.75) {
       const margin = r.bbox[3] <= 0.17 || r.bbox[1] >= 0.88;
       if (!(margin && readable(native) && !geometry.some((g) => intersection(g.bbox, r.bbox) > 0)))
@@ -414,8 +436,10 @@ export async function locateAdaptiveRegions(
       textKind(r) &&
       !nativeCovers(r.bbox, texts, native) &&
       !model.some((v) => visualKind(v) && covered(r.bbox, v.bbox) > 0.65)
-    )
+    ) {
       add(r.bbox, r.score >= 0.75 ? "ocr" : "classify");
+      seeds.at(-1)!.routeReason = r.score >= 0.75 ? "uncovered_layout_text" : "low_confidence_layout_text";
+    }
   }
   for (const r of geometry.filter((r) => r.kind === "region")) {
     if (explained(r, model, texts, native)) continue;
@@ -433,7 +457,7 @@ export async function locateAdaptiveRegions(
     )
       continue;
     const supplemental = r.inkBox || r.bbox;
-    const tables = seeds.filter((s) => s.table).map((s) => pad(s.bbox, 0.008));
+    const tables = seeds.filter((s) => s.table || s.formula).map((s) => pad(s.bbox, 0.008));
     if (tables.some((box) => intersection(supplemental, box) > 0)) {
       // A shared page image/frame cannot enlarge one semantic table to cover its
       // neighbours. Retain any uncovered graphic fragments as bounded crops.
@@ -490,7 +514,7 @@ export async function locateAdaptiveRegions(
   for (const seed of seeds) {
     const anchor = seed.bbox;
     let bounds = anchor;
-    if (seed.recognition !== "ocr" && !seed.table && !seed.bounded) {
+    if (seed.recognition !== "ocr" && !seed.table && !seed.formula && !seed.bounded) {
       const nearby = [
         ...texts.filter((t) => t.text.trim()).map((t) => t.bbox),
         ...model.filter((r) => r.kind === "caption").map((r) => r.bbox),
@@ -517,6 +541,8 @@ export async function locateAdaptiveRegions(
         if (
           a.table ||
           b.table ||
+          a.formula ||
+          b.formula ||
           a.bounded ||
           b.bounded ||
           a.recognition !== b.recognition ||
@@ -539,16 +565,20 @@ export async function locateAdaptiveRegions(
         seed.reason ||= "版面识别区域接近整页，无法可靠分离";
       }
     }
-    const nearby = texts.filter((t) => {
-      if (seed.table || seed.bounded) return t.text.trim() && covered(t.bbox, seed.bbox) > 0.99;
-      const horizontal = Math.min(seed.bbox[2], t.bbox[2]) - Math.max(seed.bbox[0], t.bbox[0]);
-      return (
-        t.text.trim() &&
-        horizontal / Math.max(0.001, t.bbox[2] - t.bbox[0]) >= 0.55 &&
-        t.bbox[1] <= seed.bbox[3] + 0.12 &&
-        t.bbox[3] >= seed.bbox[1] - 0.12
-      );
-    });
+    // Carry the native placement through the layout-model path only for an
+    // isolated image of comparable extent (never an entire scanned page).
+    if (seed.kind === "region" && !seed.table && !seed.bounded) {
+      const images = geometry.flatMap(r => r.imageObjectBox ? [r.imageObjectBox] : [])
+        .filter(b => intersection(b, seed.bbox) > 0);
+      const box = images[0];
+      if (images.length === 1 && covered(box, seed.bbox) >= 0.9999 && covered(seed.bbox, box) >= 0.5)
+        seed.imageObjectBox = box;
+    }
+    if (!seed.table && !seed.bounded) {
+      Object.assign(seed, rankedRegionContext(texts, seed.inkBox || seed.bbox));
+      continue;
+    }
+    const nearby = texts.filter((t) => t.text.trim() && covered(t.bbox, seed.bbox) > 0.99);
     seed.context = nearby
       .map((t) => t.text)
       .join("\n")
