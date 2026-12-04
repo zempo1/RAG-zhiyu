@@ -95,12 +95,12 @@
       </div>
     </section>
 
-    <footer class="showcase-footer" data-reveal>
+    <div class="showcase-footer" data-reveal>
       <h2>从你的第一份资料开始</h2>
       <el-button type="primary" size="large" round @click="emit('start')">
         进入知屿 <el-icon class="el-icon--right" aria-hidden="true"><ArrowRight /></el-icon>
       </el-button>
-    </footer>
+    </div>
   </section>
 </template>
 

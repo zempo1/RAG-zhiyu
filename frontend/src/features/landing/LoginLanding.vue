@@ -96,6 +96,28 @@
       <LandingShowcase @start="showAuth = true" />
     </main>
 
+    <footer class="site-footer">
+      <div class="site-footer-main">
+        <div class="site-footer-brand">
+          <span class="site-footer-mark" aria-hidden="true">屿</span>
+          <strong>知屿·问答</strong>
+        </div>
+        <ul class="site-footer-links" aria-label="联系方式">
+          <li><a href="mailto:2569740269@qq.com">QQ 邮箱 <span>2569740269@qq.com</span></a></li>
+          <li>
+            <a href="https://github.com/zempo1" target="_blank" rel="noopener noreferrer">
+              GitHub <span>@zempo1</span>
+            </a>
+          </li>
+        </ul>
+      </div>
+      <div class="site-footer-legal">
+        <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">
+          粤ICP备2026198329号-1
+        </a>
+      </div>
+    </footer>
+
     <!-- Auth Overlay -->
     <Transition name="fade">
       <div v-if="showAuth" class="auth-overlay" @click.self="showAuth = false">
