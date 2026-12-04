@@ -13,6 +13,8 @@ export class MemoryStore extends Store {
 
   private readonly vectorLocks = new Map<number, Promise<void>>();
 
+  private systemModelSettingsLock: Promise<void> = Promise.resolve();
+
   private table(name: Table): Map<number, Row> {
     if (!this.tables.has(name)) this.tables.set(name, new Map());
     return this.tables.get(name)!;
@@ -54,7 +56,8 @@ export class MemoryStore extends Store {
       const defined = Object.fromEntries(
         Object.entries(row).filter(([, value]) => value !== undefined),
       );
-      const result = { [timeKey]: now(), ...rows.get(id), ...defined, id } as Row;
+      const defaults = table === "users" ? { isAdmin: false } : {};
+      const result = { [timeKey]: now(), ...defaults, ...rows.get(id), ...defined, id } as Row;
       rows.set(id, structuredClone(result));
       return structuredClone(result);
     };
@@ -122,5 +125,11 @@ export class MemoryStore extends Store {
     } finally {
       if (this.vectorLocks.get(documentId) === settled) this.vectorLocks.delete(documentId);
     }
+  }
+
+  withSystemModelSettingsLock<T>(work: (store: Store) => Promise<T>): Promise<T> {
+    const pending = this.systemModelSettingsLock.then(() => work(this));
+    this.systemModelSettingsLock = pending.then(() => {}, () => {});
+    return pending;
   }
 }

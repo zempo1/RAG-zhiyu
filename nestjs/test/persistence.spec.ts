@@ -6,6 +6,46 @@ import { hash } from "bcryptjs";
 import { memoryUserRepository } from "../src/modules/auth/user-repository";
 
 describe("memory repository and existing password compatibility", () => {
+  it("defaults users to non-admin and retains administrator status across username changes", async () => {
+    const store = new MemoryStore();
+    const users = memoryUserRepository(store);
+    const user = await users.save({ username: "zempo", password: "hash" });
+    expect(user.isAdmin).toBe(false);
+    await store.save("users", { id: user.id, isAdmin: true });
+    await users.update(user.id, { username: "renamed" });
+    expect((await users.findOneBy({ id: user.id }))?.isAdmin).toBe(true);
+    expect((await users.save({ username: "zempo", password: "hash" })).isAdmin).toBe(false);
+  });
+
+  it("serializes global model writes across roles without losing an inserted setting", async () => {
+    const store = new MemoryStore();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => (entered = resolve));
+    const chat = store.withSystemModelSettingsLock(async (locked) => {
+      entered();
+      await gate;
+      await locked.save("systemModelSettings", {
+        role: "chat",
+        binding: { model: "chat" },
+        encryptedApiKey: "encrypted",
+      });
+    });
+    await started;
+    const agent = store.withSystemModelSettingsLock(async (locked) => {
+      expect(await locked.list("systemModelSettings", { role: "chat" })).toHaveLength(1);
+      await locked.save("systemModelSettings", {
+        role: "agent",
+        binding: { model: "agent" },
+        encryptedApiKey: "encrypted",
+      });
+    });
+    release();
+    await Promise.all([chat, agent]);
+    expect(await store.list("systemModelSettings")).toHaveLength(2);
+  });
+
   it("does not commit failed transactions", async () => {
     const store = new MemoryStore();
     await expect(

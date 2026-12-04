@@ -3,7 +3,11 @@ import { Injectable, Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { setTimeout as delay } from "node:timers/promises";
 import { ApiError } from "../../common/api-error";
-import { modelBinding, redactModelError } from "../model-settings/runtime/model-runtime";
+import {
+  isDashscopeDeepseekFlash,
+  modelBinding,
+  redactModelError,
+} from "../model-settings/runtime/model-runtime";
 import {
   ModelUsage,
   ModelOutputError,
@@ -57,11 +61,13 @@ export class LlmService {
       // DashScope's native kimi-k3 models support this; kimi/kimi-k3 does not.
       modelKwargs: /^qwen/i.test(model)
         ? { enable_thinking: execution.thinking ?? false }
-        : binding.provider === "dashscope" &&
-            /^kimi-k3(?:\.1-pro)?$/i.test(model) &&
-            execution.thinking !== undefined
-          ? { enable_thinking: execution.thinking }
-          : {},
+        : isDashscopeDeepseekFlash(binding.baseUrl, model)
+          ? { enable_thinking: false }
+          : binding.provider === "dashscope" &&
+              /^kimi-k3(?:\.1-pro)?$/i.test(model) &&
+              execution.thinking !== undefined
+            ? { enable_thinking: execution.thinking }
+            : {},
       maxTokens: this.outputTokens(execution, vision),
       // Streaming silence is bounded separately by ChatController. Keep an overall
       // ceiling as well, without interrupting a progressing answer after 3 minutes.

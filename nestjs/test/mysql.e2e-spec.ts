@@ -19,6 +19,7 @@ import { MysqlAgentCheckpointer } from "../src/modules/agent/checkpoint/mysql-ag
 import { AgentQaTasksService } from "../src/modules/tasks/qa/agent-qa.service";
 import { ModelSettingsService } from "../src/modules/model-settings/model-settings.service";
 import { ModelSettings1794355200000 } from "../src/persistence/migrations/1794355200000-model-settings";
+import { SystemModelSettings1795219200005 } from "../src/persistence/migrations/1795219200005-system-model-settings";
 import { HistoryService } from "../src/modules/history/history.service";
 import { KnowledgeBasesService } from "../src/modules/knowledge-bases/knowledge-bases.service";
 import type { ModelExecutionOptions } from "../src/modules/llm/llm.types";
@@ -121,6 +122,37 @@ const enabled = process.env.MYSQL_INTEGRATION === "1";
     });
     await service.reset(user.id, "embedding");
     expect(await store.list("modelSettings", { userId: user.id })).toHaveLength(0);
+    await store.delete("users", user.id);
+  });
+
+  it("persists admin privileges by account ID and serializes first global model writes", async () => {
+    const runner = source.createQueryRunner();
+    try {
+      await new SystemModelSettings1795219200005().up(runner);
+      await new SystemModelSettings1795219200005().up(runner);
+    } finally {
+      await runner.release();
+    }
+    const user = await store.save("users", { username: "system-model-mysql", password: "hash" });
+    expect(user.isAdmin).toBe(false);
+    await store.save("users", { id: user.id, isAdmin: true });
+    await store.save("users", { id: user.id, username: "system-model-mysql-renamed" });
+    expect((await store.get("users", user.id))?.isAdmin).toBe(true);
+
+    const input = { role: "chat", binding: { model: "test" }, encryptedApiKey: "encrypted" };
+    const ensureSetting = (sourceStore: MysqlStore) =>
+      sourceStore.withSystemModelSettingsLock(async (locked) => {
+        const [saved] = await locked.list("systemModelSettings", { role: input.role });
+        return saved ?? locked.save("systemModelSettings", input);
+      });
+    const [first, second] = await Promise.all([
+      ensureSetting(store),
+      ensureSetting(new MysqlStore(source.manager)),
+    ]);
+    expect(first).toMatchObject(input);
+    expect(first.id).toBe(second.id);
+    await expect(store.save("systemModelSettings", input)).rejects.toThrow("记录重复");
+    await store.delete("systemModelSettings", first.id);
     await store.delete("users", user.id);
   });
 
