@@ -42,6 +42,22 @@ export function normalizedModelUrl(value: string) {
   return url.toString().replace(/\/+$/, "");
 }
 
+export function isDashscopeModelHost(host: string) {
+  return (
+    /^dashscope(?:-intl|-us)?\.aliyuncs\.com$/.test(host) ||
+    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:cn-beijing|cn-hongkong|ap-southeast-1|ap-northeast-1|us-east-1|eu-central-1)\.maas\.aliyuncs\.com$/.test(
+      host,
+    )
+  );
+}
+
+export function isDashscopeDeepseekFlash(baseUrl: string, model: string) {
+  return (
+    /^deepseek-v4\.1-flash(?:-1017)?$/i.test(model) &&
+    isDashscopeModelHost(new URL(baseUrl).hostname)
+  );
+}
+
 /** Each environment binding is resolved as a unit; secrets never inherit across a custom URL. */
 export function environmentBindings(config: ConfigService): Record<ModelRole, ModelBinding> {
   const chat: ModelBinding = {

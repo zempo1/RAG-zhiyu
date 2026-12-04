@@ -70,6 +70,9 @@ export class MysqlStore extends Store {
     for (const key of columns.filter((c) => c.type === "json").map((c) => c.propertyName)) {
       if (typeof row[key] === "string") row[key] = JSON.parse(row[key]);
     }
+    for (const key of columns.filter((c) => c.type === Boolean).map((c) => c.propertyName)) {
+      if (row[key] != null) row[key] = Number(row[key]) === 1;
+    }
     return row;
   }
 
@@ -184,31 +187,37 @@ export class MysqlStore extends Store {
     return this.manager.transaction((manager) => work(new MysqlStore(manager)));
   }
 
-  async withDocumentVectorLock<T>(
+  withDocumentVectorLock<T>(
     documentId: number,
     work: (store: Store) => Promise<T>,
   ): Promise<T> {
+    return this.withAdvisoryLock(["rag-document-vector", documentId], "文档向量写入锁", work);
+  }
+
+  withSystemModelSettingsLock<T>(work: (store: Store) => Promise<T>): Promise<T> {
+    return this.withAdvisoryLock(["rag-system-model-settings"], "全站模型配置锁", work);
+  }
+
+  private async withAdvisoryLock<T>(
+    [scope, ...args]: [string, ...unknown[]],
+    label: string,
+    work: (store: Store) => Promise<T>,
+  ): Promise<T> {
     if (this.manager.queryRunner?.isTransactionActive)
-      throw new Error("Vector mutations must run outside a database transaction");
+      throw new Error("Advisory locks must be acquired outside a database transaction");
     const name = createHash("sha256")
-      .update(
-        JSON.stringify([
-          "rag-document-vector",
-          this.manager.connection.driver.database,
-          documentId,
-        ]),
-      )
+      .update(JSON.stringify([scope, this.manager.connection.driver.database, ...args]))
       .digest("hex");
     const runner = this.manager.connection.createQueryRunner("master");
     try {
       const [result] = await runner.query("SELECT GET_LOCK(?, 30) AS acquired", [name]);
-      if (Number(result?.acquired) !== 1) throw new Error("等待文档向量写入锁超时");
+      if (Number(result?.acquired) !== 1) throw new Error(`等待${label}超时`);
       try {
         return await work(new MysqlStore(runner.manager));
       } finally {
         try {
           const [result] = await runner.query("SELECT RELEASE_LOCK(?) AS released", [name]);
-          if (Number(result?.released) !== 1) throw new Error("未能释放文档向量写入锁");
+          if (Number(result?.released) !== 1) throw new Error(`未能释放${label}`);
         } catch (error) {
           // 连接丢失或释放结果异常时销毁该会话，避免把持锁连接退回池。
           (await runner.connect()).destroy();
@@ -240,6 +249,7 @@ export async function verifySchema(source: DataSource): Promise<void> {
           );
         const compatible =
           col.type === expected.type ||
+          (expected.type === Boolean && col.type === "tinyint") ||
           (expected.type === "bigint" && col.type === "int") ||
           (expected.type === "datetime" && col.type === "timestamp");
         if (!compatible)

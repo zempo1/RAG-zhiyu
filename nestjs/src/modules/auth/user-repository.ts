@@ -33,6 +33,7 @@ export function memoryUserRepository(store: MemoryStore): UserRepository {
           id: row.id,
           username: row.username,
           password: row.password,
+          isAdmin: row.isAdmin === true,
           createdAt: row.createdAt ? new Date(row.createdAt) : null,
         }
       : null;
