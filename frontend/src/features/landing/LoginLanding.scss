@@ -36,7 +36,8 @@
   font-size: 14px;
   line-height: 1.5;
 
-  a {
+  a,
+  .site-footer-email {
     color: var(--landing-muted);
     min-height: 44px;
     display: inline-flex;
@@ -44,12 +45,14 @@
     align-content: center;
     align-items: center;
     gap: 0 8px;
+  }
+
+  a {
     text-decoration: none;
 
     &:hover {
       color: var(--landing-accent);
-      text-decoration: underline;
-      text-underline-offset: 4px;
+      text-decoration: none;
     }
   }
 }
@@ -94,9 +97,17 @@
   margin: 0;
   list-style: none;
 
-  span {
+  .site-footer-handle {
     color: var(--landing-accent);
+  }
+
+  span {
     overflow-wrap: anywhere;
+  }
+
+  :is(.el-icon, svg) {
+    flex: 0 0 16px;
+    font-size: 16px;
   }
 }
 
