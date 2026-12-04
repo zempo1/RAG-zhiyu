@@ -59,7 +59,7 @@
                 <p v-if="msg.cancelNotice && !msg.loading" class="interrupted-label" role="status">
                   {{ msg.cancelNotice }}
                 </p>
-                <details v-if="msg.citations?.length" class="retrieved-sources">
+                <!-- <details v-if="msg.citations?.length" class="retrieved-sources">
                   <summary>参考段落（{{ msg.citations.length }}）</summary>
                   <button
                     v-for="source in msg.citations"
@@ -72,7 +72,7 @@
                       source.sectionTitle || source.location?.heading || source.text.slice(0, 45)
                     }}
                   </button>
-                </details>
+                </details> -->
                 <div v-if="msg.role === 'user' && msg.retrievalContext" class="message-scope">
                   {{ scopeLabel(msg.retrievalContext) }}
                 </div>
