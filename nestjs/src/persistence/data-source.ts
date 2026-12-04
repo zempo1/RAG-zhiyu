@@ -22,6 +22,7 @@ import { RagQuality1793491200000 } from "./migrations/1793491200000-rag-quality"
 import { AgentCheckpoint, AgentCheckpointWrite } from "./agent-checkpoint.persistence";
 import { AgentCheckpoints1794268800000 } from "./migrations/1794268800000-agent-checkpoints";
 import { ModelSetting } from "../modules/model-settings/entities/model-setting.entity";
+import { SystemModelSetting } from "../modules/model-settings/entities/system-model-setting.entity";
 import { ModelSettings1794355200000 } from "./migrations/1794355200000-model-settings";
 
 import { Quiz, QuizAttempt } from "../modules/quizzes/entities/quiz.entity";
@@ -35,6 +36,7 @@ import { RemoveOutlines1795219200001 } from "./migrations/1795219200001-remove-o
 import { QuizReviews1795219200002 } from "./migrations/1795219200002-quiz-reviews";
 import { ManualQuizCategories1795219200003 } from "./migrations/1795219200003-manual-quiz-categories";
 import { UserAvatar1795219200004 } from "./migrations/1795219200004-user-avatar";
+import { SystemModelSettings1795219200005 } from "./migrations/1795219200005-system-model-settings";
 
 export const entityTargets = {
   quizzes: Quiz,
@@ -43,6 +45,7 @@ export const entityTargets = {
   quizReviewPractices: QuizReviewPractice,
   quizReviewCategories: QuizReviewCategory,
   modelSettings: ModelSetting,
+  systemModelSettings: SystemModelSetting,
   agentCheckpoints: AgentCheckpoint,
   agentCheckpointWrites: AgentCheckpointWrite,
   retrievalRuns: RetrievalRun,
@@ -90,6 +93,7 @@ export function mysqlOptions(env: Record<string, any>): DataSourceOptions {
       QuizReviews1795219200002,
       ManualQuizCategories1795219200003,
       UserAvatar1795219200004,
+      SystemModelSettings1795219200005,
     ],
     synchronize: false,
     migrationsRun: false,

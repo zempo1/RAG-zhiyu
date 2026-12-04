@@ -19,8 +19,8 @@ function apply(mode: Theme) {
   current.value = mode;
 }
 
-export function applySessionTheme(loggedIn: boolean) {
-  apply(preference ?? (loggedIn ? "dark" : "light"));
+export function applyThemePreference() {
+  apply(preference ?? "light");
 }
 
 export function setTheme(mode: Theme) {

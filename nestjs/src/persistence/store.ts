@@ -10,6 +10,7 @@ export interface EntityMap {
   quizReviewPractices: import("../modules/quizzes/entities/quiz-review.entity").QuizReviewPractice;
   quizReviewCategories: import("../modules/quizzes/entities/quiz-review.entity").QuizReviewCategory;
   modelSettings: import("../modules/model-settings/entities/model-setting.entity").ModelSetting;
+  systemModelSettings: import("../modules/model-settings/entities/system-model-setting.entity").SystemModelSetting;
   agentCheckpoints: import("./agent-checkpoint.persistence").AgentCheckpoint;
   agentCheckpointWrites: import("./agent-checkpoint.persistence").AgentCheckpointWrite;
   retrievalRuns: import("./quality.persistence").RetrievalRun;
@@ -56,6 +57,9 @@ export abstract class Store {
     documentId: number,
     work: (store: Store) => Promise<T>,
   ): Promise<T>;
+
+  /** Serializes all default-model writes, including changes to Agent's chat fallback. */
+  abstract withSystemModelSettingsLock<T>(work: (store: Store) => Promise<T>): Promise<T>;
 }
 
 export const now = () => formatStoreTime(new Date(), process.env.DB_TIMEZONE || "+08:00");
@@ -74,7 +78,7 @@ export function parseStoreTime(value: unknown, zone: string): number {
 }
 
 export function publicRow(row: Row): Record<string, unknown> {
-  const { userId, password, chatId, ...result } = row;
+  const { userId, password, chatId, isAdmin, ...result } = row;
   for (const key of ["createdAt", "uploadTime"])
     if (typeof result[key] === "string") result[key] = result[key].replace(" ", "T");
   return result;
