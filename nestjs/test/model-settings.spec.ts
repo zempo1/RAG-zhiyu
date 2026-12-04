@@ -1,7 +1,10 @@
 import { ConfigService } from "@nestjs/config";
+import { jest } from "@jest/globals";
 import { MemoryStore } from "../src/persistence/memory.store";
 import { ModelSettingsService } from "../src/modules/model-settings/model-settings.service";
+import { currentModelProfile, profileFingerprint } from "../src/modules/embeddings/model-profile";
 import {
+  encryptModelSecret,
   modelBinding,
   runWithModels,
   sealRuntimeModels,
@@ -178,4 +181,84 @@ test("damaged credentials can be listed, replaced explicitly or reset without de
   ).resolves.toMatchObject({ model: "repaired-chat" });
   await expect(settings.reset(1, "embedding")).resolves.toMatchObject({ source: "system" });
   expect((await settings.resolveRuntime(1)).bindings.chat.apiKey).toBe("replacement-key");
+});
+
+test("global defaults remain below personal choices and admin authorization follows the account ID", async () => {
+  const { settings, store, config } = fixture();
+  const admin = await store.save("users", { username: "owner", isAdmin: true });
+  const ordinary = await store.save("users", { username: "zempo", isAdmin: false });
+  await expect(settings.listSystem(ordinary.id)).rejects.toThrow("管理员");
+  await store.save("systemModelSettings", {
+    role: "chat",
+    binding: { provider: "siliconflow", baseUrl: custom.baseUrl, model: "whole-site-chat" },
+    encryptedApiKey: encryptModelSecret(config, "whole-site-secret", "global/chat"),
+  });
+  const view = await settings.listSystem(admin.id);
+  expect(view.find((setting) => setting.role === "chat")).toMatchObject({
+    model: "whole-site-chat",
+    fallbackModel: "old-chat",
+    hasOverride: true,
+  });
+  expect(JSON.stringify(view)).not.toContain("whole-site-secret");
+  let snapshot = await settings.resolveRuntime(ordinary.id);
+  expect(snapshot.bindings.chat.model).toBe("whole-site-chat");
+  expect(snapshot.bindings.agent.model).toBe("whole-site-chat");
+  await settings.save(ordinary.id, "chat", { ...custom, model: "my-chat" });
+  snapshot = await settings.resolveRuntime(ordinary.id);
+  expect(snapshot.bindings.chat.model).toBe("my-chat");
+  expect(snapshot.bindings.agent.model).toBe("my-chat");
+  await settings.reset(ordinary.id, "chat");
+  expect((await settings.resolveRuntime(ordinary.id)).bindings.chat.model).toBe("whole-site-chat");
+});
+
+test("global activation leaves the old binding untouched when the provider rejects the candidate", async () => {
+  const { settings, store } = fixture();
+  const admin = await store.save("users", { username: "owner", isAdmin: true });
+  const member = await store.save("users", { username: "member" });
+  const fetch = jest.spyOn(globalThis, "fetch");
+  const candidate = { ...custom, model: "chat-v1", apiKey: "global-secret" };
+  try {
+    await expect(settings.testSystem(member.id, "chat", candidate)).rejects.toThrow("管理员");
+    expect(fetch).not.toHaveBeenCalled();
+    fetch.mockResolvedValueOnce(
+      new Response('data: {"choices":[{"delta":{"content":"OK"}}]}\n\n', {
+        headers: { "content-type": "text/event-stream" },
+      }),
+    );
+    await expect(settings.saveSystem(admin.id, "chat", candidate)).resolves.toMatchObject({
+      source: "global",
+      model: "chat-v1",
+    });
+    expect((await settings.list(member.id))[0]).toMatchObject({ canReuseApiKey: false });
+    await expect(settings.save(member.id, "chat", { ...candidate, apiKey: "" })).rejects.toThrow(
+      "API Key",
+    );
+    fetch.mockResolvedValueOnce(new Response("global-secret", { status: 403 }));
+    await expect(
+      settings.saveSystem(admin.id, "chat", { ...candidate, model: "chat-v2" }),
+    ).rejects.toThrow("403");
+    expect((await settings.resolveRuntime(member.id)).bindings.chat.model).toBe("chat-v1");
+    await settings.resetSystem(admin.id, "chat", false);
+    expect((await settings.resolveRuntime(member.id)).bindings.chat.model).toBe("old-chat");
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
+test("a globally managed embedding key preserves the existing index fingerprint", async () => {
+  const { settings, store, config } = fixture();
+  const admin = await store.save("users", { username: "owner", isAdmin: true });
+  const baseline = modelBinding(config, "embedding");
+  const previous = profileFingerprint(currentModelProfile(config));
+  await store.save("systemModelSettings", {
+    role: "embedding",
+    binding: { ...baseline, apiKey: undefined },
+    encryptedApiKey: encryptModelSecret(config, "replacement-key", "global/embedding"),
+  });
+  const snapshot = await settings.resolveRuntime(admin.id);
+  expect(snapshot.bindings.embedding.apiKey).toBe("replacement-key");
+  expect(runWithModels(snapshot, () => profileFingerprint(currentModelProfile(config)))).toBe(
+    previous,
+  );
+  await expect(settings.saveSystem(admin.id, "embedding", custom)).rejects.toThrow("重建知识库");
 });

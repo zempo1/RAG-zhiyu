@@ -15,7 +15,9 @@ export class ModelContextInterceptor implements NestInterceptor {
       !userId ||
       ["GET", "HEAD", "DELETE"].includes(request.method) ||
       request.path === "/api/model-settings" ||
-      request.path.startsWith("/api/model-settings/")
+      request.path.startsWith("/api/model-settings/") ||
+      request.path === "/api/admin/model-settings" ||
+      request.path.startsWith("/api/admin/model-settings/")
     )
       return next.handle();
     const snapshot = await this.settings.resolveRuntime(userId);

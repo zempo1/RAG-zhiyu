@@ -4,12 +4,28 @@
     title="模型设置"
     width="min(680px, calc(100vw - 32px))"
     :close-on-click-modal="false"
-    :close-on-press-escape="!saving"
-    :show-close="!saving"
+    :close-on-press-escape="!busy"
+    :show-close="!busy"
     class="model-settings-dialog"
   >
-    <p class="settings-intro">配置保存在当前账号，保存后新请求和新任务立即生效。</p>
-    <el-tabs v-model="role" :before-leave="() => !saving">
+    <el-tabs
+      v-if="globalSettings.length"
+      v-model="scope"
+      aria-label="配置范围"
+      :before-leave="() => !busy && !loading"
+      class="settings-scope"
+    >
+      <el-tab-pane label="个人设置" name="personal" />
+      <el-tab-pane label="全站默认" name="global" />
+    </el-tabs>
+    <p class="settings-intro">
+      {{
+        isGlobal
+          ? "全站默认用于未配置个人模型的账号，保存后对新请求和新任务生效。"
+          : "个人设置优先于全站默认，保存后对当前账号的新请求和新任务生效。"
+      }}
+    </p>
+    <el-tabs v-model="role" aria-label="模型用途" :before-leave="() => !busy">
       <el-tab-pane v-for="item in roles" :key="item.value" :label="item.label" :name="item.value" />
     </el-tabs>
     <div v-loading="loading" class="settings-body">
@@ -33,7 +49,7 @@
               v-model="draft.provider"
               aria-label="接口协议"
               popper-class="model-settings-provider-popper"
-              :disabled="saving"
+              :disabled="busy"
               @change="chooseProvider"
             >
               <el-option
@@ -55,7 +71,7 @@
             <el-input
               id="model-base-url"
               v-model="draft.baseUrl"
-              :disabled="saving || draft.provider === 'local'"
+              :disabled="busy || draft.provider === 'local'"
               placeholder="https://api.siliconflow.cn/v1"
             />
             <span class="field-hint">{{
@@ -63,12 +79,15 @@
                 ? "填写完整重排接口地址，例如 https://api.siliconflow.cn/v1/rerank"
                 : "填写 Base URL，包含 /v1 等前缀，不包含 /chat/completions 或 /embeddings。"
             }}</span>
+            <span v-if="isGlobal" class="field-hint">
+              全站默认支持百炼、硅基流动、DeepSeek 和 OpenAI 的 HTTPS 接口地址。
+            </span>
           </el-form-item>
           <el-form-item label="模型名称" for="model-name" prop="model">
             <el-input
               id="model-name"
               v-model="draft.model"
-              :disabled="saving || draft.provider === 'local'"
+              :disabled="busy || draft.provider === 'local'"
               placeholder="填写服务商提供的完整模型名称"
             />
           </el-form-item>
@@ -79,18 +98,18 @@
               type="password"
               show-password
               autocomplete="new-password"
-              :disabled="saving || draft.provider === 'local'"
-              :placeholder="hasApiKey ? '已配置，留空保持不变' : '请输入当前服务的 API Key'"
+              :disabled="busy || draft.provider === 'local'"
+              :placeholder="canReuseKey ? '已配置，留空保持不变' : '请输入当前服务的 API Key'"
             />
             <span class="field-hint">{{
-              hasApiKey
+              canReuseKey
                 ? "已配置 · 留空保持不变，修改地址时需填写对应的 Key。"
-                : "首次配置需填写 Key；保存后不回显。"
+                : "请填写对应的 API Key，保存后不回显。"
             }}</span>
           </el-form-item>
-          <div v-if="role === 'chat' && legacyKey" class="legacy-import">
+          <div v-if="!isGlobal && role === 'chat' && legacyKey" class="legacy-import">
             <span>检测到此浏览器保存的旧 Key。</span>
-            <el-button link type="primary" :disabled="saving" @click="importLegacy"
+            <el-button link type="primary" :disabled="busy" @click="importLegacy"
               >导入旧浏览器 Key</el-button
             >
           </div>
@@ -101,7 +120,7 @@
                 v-model="draft.dimensions"
                 :min="1"
                 :max="65536"
-                :disabled="saving || isBge || draft.provider === 'local'"
+                :disabled="busy || isBge || draft.provider === 'local'"
               />
             </el-form-item>
             <el-form-item label="发送 dimensions" for="model-send-dimensions">
@@ -109,7 +128,7 @@
                 id="model-send-dimensions"
                 v-model="draft.sendDimensions"
                 aria-label="发送 dimensions"
-                :disabled="saving || isBge || draft.provider === 'local'"
+                :disabled="busy || isBge || draft.provider === 'local'"
               />
             </el-form-item>
             <p class="field-hint" v-if="isBge">
@@ -136,16 +155,34 @@
         :closable="false"
         show-icon
       />
+      <el-alert
+        v-if="testPassed"
+        class="settings-error"
+        title="连接测试通过"
+        type="success"
+        :closable="false"
+        show-icon
+        role="status"
+      />
       <el-button v-if="!current && error" @click="load">重新加载</el-button>
     </div>
     <template #footer>
       <div class="settings-footer">
-        <el-button :disabled="saving || loading || !current" @click="reset"
-          >恢复服务端默认</el-button
+        <el-button
+          :disabled="busy || loading || !current || (isGlobal && !globalCurrent?.hasOverride)"
+          @click="reset"
+          >{{ isGlobal ? "恢复默认" : "恢复服务端默认" }}</el-button
         >
         <div>
-          <el-button :disabled="saving" @click="visible = false">关闭</el-button>
-          <el-button type="primary" :loading="saving" :disabled="cannotSave" @click="save"
+          <el-button :disabled="busy" @click="visible = false">关闭</el-button>
+          <el-button
+            v-if="isGlobal"
+            :loading="action === 'test'"
+            :disabled="cannotSave"
+            @click="testConnection"
+            >测试连接</el-button
+          >
+          <el-button type="primary" :loading="action === 'save'" :disabled="cannotSave" @click="save"
             >保存当前配置</el-button
           >
         </div>
@@ -156,11 +193,16 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
-import type { FormInstance, FormRules } from "element-plus";
+import { ElMessageBox, type FormInstance, type FormRules } from "element-plus";
 import {
+  getGlobalModelSettings,
   getModelSettings,
-  saveModelSetting,
+  resetGlobalModelSetting,
   resetModelSetting,
+  saveGlobalModelSetting,
+  saveModelSetting,
+  testGlobalModelSetting,
+  type GlobalModelSetting,
   type ModelRole,
   type ModelSetting,
   type ModelSettingInput,
@@ -186,23 +228,35 @@ const descriptions: Record<ModelRole, string> = {
 };
 const visible = ref(false),
   loading = ref(false),
-  saving = ref(false),
+  action = ref<"save" | "reset" | "test">(),
   error = ref("");
 const role = ref<ModelRole>("chat"),
   settings = ref<ModelSetting[]>([]),
+  globalSettings = ref<GlobalModelSetting[]>([]),
+  scope = ref<"personal" | "global">("personal"),
   form = ref<FormInstance>();
 const legacyKey = ref("");
+const testPassed = ref(false);
 let importing = false,
   generation = 0;
-const current = computed(() => settings.value.find((item) => item.role === role.value));
-const hasApiKey = computed(() => !!current.value?.hasApiKey);
-const sourceLabel = computed(() =>
-  current.value?.source === "chat"
-    ? "跟随对话配置"
-    : current.value?.source === "custom"
-      ? "当前账号配置"
-      : "服务端默认",
+const busy = computed(() => action.value !== undefined);
+const isGlobal = computed(() => scope.value === "global");
+const globalCurrent = computed(() => globalSettings.value.find((item) => item.role === role.value));
+const current = computed(() =>
+  isGlobal.value ? globalCurrent.value : settings.value.find((item) => item.role === role.value),
 );
+const sourceLabels: Record<ModelSetting["source"], string> = {
+  chat: "跟随对话配置",
+  custom: "当前账号配置",
+  global: "全站默认",
+  system: "服务端默认",
+};
+const sourceLabel = computed(() => {
+  const source = current.value?.source ?? "system";
+  if (isGlobal.value && source === "system") return "环境默认";
+  if (isGlobal.value && source === "chat") return "跟随全站对话";
+  return sourceLabels[source];
+});
 const draft = reactive({
   provider: "openai-compatible" as ModelProvider,
   baseUrl: "",
@@ -211,7 +265,9 @@ const draft = reactive({
   dimensions: 1024,
   sendDimensions: true,
 });
-const cannotSave = computed(() => loading.value || !current.value || draft.provider === "local");
+const cannotSave = computed(
+  () => busy.value || loading.value || !current.value || draft.provider === "local",
+);
 const isBge = computed(
   () =>
     role.value === "embedding" &&
@@ -225,6 +281,12 @@ const normalize = (value: string) => {
     return value.trim();
   }
 };
+const canReuseKey = computed(
+  () =>
+    !!current.value?.hasApiKey &&
+    (isGlobal.value || current.value.canReuseApiKey !== false) &&
+    normalize(draft.baseUrl) === normalize(current.value.baseUrl),
+);
 const rules: FormRules = {
   baseUrl: [
     {
@@ -232,7 +294,7 @@ const rules: FormRules = {
         try {
           const url = new URL(value.trim());
           if (
-            !["https:", "http:"].includes(url.protocol) ||
+            !(isGlobal.value ? ["https:"] : ["https:", "http:"]).includes(url.protocol) ||
             url.username ||
             url.password ||
             url.search ||
@@ -241,7 +303,11 @@ const rules: FormRules = {
             throw new Error();
           callback();
         } catch {
-          callback(new Error("请输入有效的 HTTP(S) API 地址"));
+          callback(
+            new Error(
+              isGlobal.value ? "请输入有效的 HTTPS API 地址" : "请输入有效的 HTTP(S) API 地址",
+            ),
+          );
         }
       },
       trigger: "blur",
@@ -261,11 +327,7 @@ const rules: FormRules = {
   apiKey: [
     {
       validator: (_rule, value, callback) => {
-        if (
-          !String(value).trim() &&
-          (!current.value?.hasApiKey ||
-            normalize(draft.baseUrl) !== normalize(current.value.baseUrl))
-        )
+        if (!String(value).trim() && !canReuseKey.value)
           callback(new Error("首次配置或修改 API 地址时请填写对应的 Key"));
         else callback();
       },
@@ -296,10 +358,14 @@ function fill() {
     sendDimensions: item.sendDimensions ?? true,
   });
   importing = false;
+  testPassed.value = false;
   error.value = "";
   form.value?.clearValidate();
 }
-watch(role, fill);
+watch([role, scope], fill);
+watch(draft, () => {
+  testPassed.value = false;
+});
 watch(isBge, (value) => {
   if (value) {
     draft.dimensions = 1024;
@@ -311,27 +377,34 @@ watch(visible, (value) => {
     generation++;
     draft.apiKey = "";
     settings.value = [];
+    globalSettings.value = [];
     legacyKey.value = "";
+    testPassed.value = false;
   }
 });
 async function load() {
   const request = ++generation;
   loading.value = true;
   error.value = "";
-  try {
-    const result = await getModelSettings();
-    if (request !== generation) return;
-    settings.value = result;
+  const [personal, global] = await Promise.allSettled([
+    getModelSettings(),
+    getGlobalModelSettings(),
+  ]);
+  if (request !== generation) return;
+  if (personal.status === "fulfilled") settings.value = personal.value;
+  if (global.status === "fulfilled") globalSettings.value = global.value;
+  else if (global.reason?.response?.status === 403) globalSettings.value = [];
+  const result = isGlobal.value ? global : personal;
+  if (result.status === "fulfilled") {
     fill();
-  } catch (failure: any) {
-    if (request === generation)
-      error.value = failure.response?.data?.message || "加载模型配置失败，请重试";
-  } finally {
-    if (request === generation) loading.value = false;
+  } else {
+    error.value = result.reason?.response?.data?.message || "加载模型配置失败，请重试";
   }
+  loading.value = false;
 }
 function open() {
   role.value = "chat";
+  scope.value = "personal";
   visible.value = true;
   legacyKey.value = localStorage.getItem("user_api_key") || "";
   void load();
@@ -351,50 +424,114 @@ function importLegacy() {
   importing = true;
   form.value?.clearValidate("apiKey");
 }
+function settingInput(): ModelSettingInput {
+  return {
+    provider: draft.provider as ModelSettingInput["provider"],
+    baseUrl: draft.baseUrl.trim(),
+    model: draft.model.trim(),
+    ...(draft.apiKey.trim() ? { apiKey: draft.apiKey.trim() } : {}),
+    ...(role.value === "embedding"
+      ? { dimensions: draft.dimensions, sendDimensions: draft.sendDimensions }
+      : {}),
+  };
+}
+function embeddingIdentityChanged(item: ModelSetting, input: ModelSettingInput) {
+  return (
+    input.provider !== item.provider ||
+    normalize(input.baseUrl) !== normalize(item.baseUrl) ||
+    input.model !== item.model ||
+    input.dimensions !== item.dimensions ||
+    input.sendDimensions !== item.sendDimensions
+  );
+}
+function confirm(message: string, title: string, confirmButtonText: string) {
+  return ElMessageBox.confirm(message, title, {
+    type: "warning",
+    confirmButtonText,
+    cancelButtonText: "取消",
+  }).then(
+    () => true,
+    () => false,
+  );
+}
+const embeddingImpact = "受影响的知识库可能需要手动重建索引。";
+
 async function save() {
-  if (!current.value || saving.value) return;
-  if (!(await form.value?.validate().catch(() => false))) return;
-  saving.value = true;
+  const item = current.value;
+  if (!item || cannotSave.value) return;
+  action.value = "save";
   error.value = "";
   try {
-    const input: ModelSettingInput = {
-      provider: draft.provider as ModelSettingInput["provider"],
-      baseUrl: draft.baseUrl.trim(),
-      model: draft.model.trim(),
-      ...(draft.apiKey.trim() ? { apiKey: draft.apiKey.trim() } : {}),
-      ...(role.value === "embedding"
-        ? { dimensions: draft.dimensions, sendDimensions: draft.sendDimensions }
-        : {}),
-    };
-    const result = await saveModelSetting(role.value, input);
-    if (role.value === "chat" && importing && input.apiKey === legacyKey.value) {
+    if (!(await form.value?.validate().catch(() => false))) return;
+    const input = settingInput();
+    if (isGlobal.value) {
+      const changed = role.value === "embedding" && embeddingIdentityChanged(item, input);
+      if (changed && !(await confirm(embeddingImpact, "更换全站向量模型", "确认更换"))) return;
+      const result = await saveGlobalModelSetting(role.value, {
+        ...input,
+        ...(changed ? { confirmEmbeddingChange: true } : {}),
+      });
+      globalSettings.value = globalSettings.value.map((entry) =>
+        entry.role === role.value ? result : entry,
+      );
+    } else {
+      const result = await saveModelSetting(role.value, input);
+      settings.value = settings.value.map((entry) => (entry.role === role.value ? result : entry));
+    }
+    if (!isGlobal.value && role.value === "chat" && importing && input.apiKey === legacyKey.value) {
       localStorage.removeItem("user_api_key");
       legacyKey.value = "";
     }
-    settings.value = settings.value.map((item) => (item.role === role.value ? result : item));
     fill();
     toast.success("模型配置已保存");
     await load();
   } catch (failure: any) {
     error.value = failure.response?.data?.message || "保存失败，请重试";
   } finally {
-    saving.value = false;
+    action.value = undefined;
   }
 }
 async function reset() {
-  if (!current.value || saving.value) return;
-  saving.value = true;
+  if (!current.value || busy.value) return;
+  action.value = "reset";
   error.value = "";
   try {
-    const result = await resetModelSetting(role.value);
-    settings.value = settings.value.map((item) => (item.role === role.value ? result : item));
+    if (isGlobal.value) {
+      const item = globalCurrent.value;
+      if (!item?.hasOverride) return;
+      const embedding = role.value === "embedding";
+      const message = `恢复后会使用模型「${item.fallbackModel}」。${embedding ? embeddingImpact : ""}`;
+      if (!(await confirm(message, "恢复默认", "确认恢复"))) return;
+      const result = await resetGlobalModelSetting(role.value, embedding);
+      globalSettings.value = globalSettings.value.map((entry) =>
+        entry.role === role.value ? result : entry,
+      );
+    } else {
+      const result = await resetModelSetting(role.value);
+      settings.value = settings.value.map((entry) => (entry.role === role.value ? result : entry));
+    }
     fill();
-    toast.success("已恢复服务端默认配置");
+    toast.success(isGlobal.value ? "已恢复默认配置" : "已恢复服务端默认配置");
     await load();
   } catch (failure: any) {
     error.value = failure.response?.data?.message || "恢复失败，请重试";
   } finally {
-    saving.value = false;
+    action.value = undefined;
+  }
+}
+async function testConnection() {
+  if (!isGlobal.value || cannotSave.value) return;
+  action.value = "test";
+  error.value = "";
+  testPassed.value = false;
+  try {
+    if (!(await form.value?.validate().catch(() => false))) return;
+    await testGlobalModelSetting(role.value, settingInput());
+    testPassed.value = true;
+  } catch (failure: any) {
+    error.value = failure.response?.data?.message || "连接测试失败，请重试";
+  } finally {
+    action.value = undefined;
   }
 }
 defineExpose({ open });
@@ -455,6 +592,9 @@ defineExpose({ open });
 .settings-intro {
   margin: 0 0 16px;
 }
+.settings-scope {
+  margin-bottom: 8px;
+}
 .settings-body {
   min-height: 200px;
 }
@@ -500,6 +640,7 @@ defineExpose({ open });
 }
 .settings-footer > div {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
 }
 .settings-footer :deep(.el-button + .el-button) {

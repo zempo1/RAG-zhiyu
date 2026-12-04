@@ -31,9 +31,32 @@ test("登录页切换主题，刷新后保留配色并覆盖登录表单", async
   await expect(page.locator(".auth-card input").first()).toBeVisible();
 });
 
+test("首次登录前后均默认浅色", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.route("**/api/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (!path.startsWith("/api/")) return route.continue();
+    if (path === "/api/auth/login") {
+      return route.fulfill({ json: { data: { token: "test-token", username: "测试账号" } } });
+    }
+    return route.fulfill({ json: { data: [] } });
+  });
+  await page.goto("/");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await page.getByRole("button", { name: "立即开始" }).click();
+  await page.getByPlaceholder("用户名").fill("测试账号");
+  await page.getByPlaceholder("密码").fill("test-password");
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await expect(page.getByRole("button", { name: "账户设置" })).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+});
+
 test("工作区切换主题，设置、文档弹窗、测验与阅读器使用同一配色", async ({ page }) => {
   await quizFixture(page);
-  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await chooseTheme(page, "深色模式");
   await expect(page.locator("#document-sidebar")).toHaveCSS("background-color", "rgb(18, 18, 20)");
   await chooseTheme(page, "浅色模式");
   await expect(page.locator("#document-sidebar")).toHaveCSS(
@@ -89,6 +112,9 @@ test("工作区切换主题，设置、文档弹窗、测验与阅读器使用�
 });
 
 test("学习卡片和导图画布切换主题，保留导图节点", async ({ page }) => {
+  await page.addInitScript(() => {
+    if (!localStorage.getItem("islet.theme")) localStorage.setItem("islet.theme", "dark");
+  });
   await quizFixture(page);
   await page.route("**/api/analysis?*", (route) =>
     route.fulfill({

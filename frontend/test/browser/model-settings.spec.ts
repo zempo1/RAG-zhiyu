@@ -8,7 +8,7 @@ const names = {
   embedding: "向量化",
   rerank: "重排",
 };
-async function fixture(page: Page, legacy = false) {
+async function fixture(page: Page, legacy = false, admin = false) {
   let settings = Object.entries(names).map(([role]) => ({
     role,
     provider: role === "rerank" ? "dashscope" : "openai-compatible",
@@ -19,6 +19,16 @@ async function fixture(page: Page, legacy = false) {
     ...(role === "embedding" ? { dimensions: 1024, sendDimensions: true } : {}),
   }));
   const writes: { role: string; body: any }[] = [];
+  let globalSettings = settings.map((item) => ({
+    ...item,
+    hasOverride: item.role === "chat",
+    fallbackModel: item.model,
+    model: item.role === "chat" ? "site-chat" : item.model,
+    source: item.role === "chat" ? "global" : "system",
+  }));
+  const probes: { role: string; body: any }[] = [];
+  const globalWrites: { role: string; body: any }[] = [];
+  const adminRoot = "/api/admin/model-settings";
   let failSave = false;
   let leakedHeader = false;
   await page.addInitScript(
@@ -34,6 +44,31 @@ async function fixture(page: Page, legacy = false) {
       url = new URL(req.url());
     if (!url.pathname.startsWith("/api/")) return route.continue();
     if (req.headers()["x-api-key"]) leakedHeader = true;
+    if (url.pathname === adminRoot || url.pathname.startsWith(adminRoot + "/")) {
+      if (!admin) return route.fulfill({ status: 403, json: { message: "仅限管理员" } });
+      if (url.pathname === adminRoot) return route.fulfill({ json: { data: globalSettings } });
+      const [role, action] = url.pathname.slice(adminRoot.length + 1).split("/");
+      if (action === "test") {
+        const body = req.postDataJSON();
+        probes.push({ role, body });
+        if (body.model === "unavailable")
+          return route.fulfill({ status: 400, json: { message: "供应商配额不足" } });
+        return route.fulfill({ json: { data: { success: true } } });
+      }
+      if (req.method() === "DELETE") {
+        globalSettings = globalSettings.map((item) =>
+          item.role === role ? { ...item, model: item.fallbackModel, hasOverride: false } : item,
+        );
+      } else {
+        globalWrites.push({ role, body: req.postDataJSON() });
+        globalSettings = globalSettings.map((item) =>
+          item.role === role
+            ? { ...item, ...req.postDataJSON(), apiKey: undefined, hasOverride: true }
+            : item,
+        );
+      }
+      return route.fulfill({ json: { data: globalSettings.find((item) => item.role === role) } });
+    }
     if (url.pathname === "/api/model-settings")
       return route.fulfill({ json: { code: 200, data: settings } });
     if (url.pathname.startsWith("/api/model-settings/")) {
@@ -64,6 +99,8 @@ async function fixture(page: Page, legacy = false) {
   await page.goto("/");
   return {
     writes,
+    probes,
+    globalWrites,
     setFail: (value: boolean) => {
       failSave = value;
     },
@@ -78,6 +115,7 @@ test("saves SiliconFlow BGE-M3 per account and reloads without showing the store
   await page.getByRole("button", { name: "账户设置" }).click();
   await page.getByRole("menuitem", { name: "模型设置" }).click();
   const dialog = page.getByRole("dialog", { name: "模型设置", exact: true });
+  await expect(dialog.getByRole("tab", { name: "全站默认" })).toHaveCount(0);
   await dialog.getByRole("tab", { name: "向量化", exact: true }).click();
   await dialog.getByLabel("接口协议", { exact: true }).press("ArrowDown");
   await page.getByRole("option", { name: "硅基流动", exact: true }).click();
@@ -113,6 +151,53 @@ test("saves SiliconFlow BGE-M3 per account and reloads without showing the store
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(dialog.getByRole("button", { name: "保存当前配置", exact: true })).toBeInViewport();
   await page.screenshot({ path: "test-results/model-settings-mobile.png" });
+});
+
+test("管理员可独立测试、保存和恢复全站默认模型", async ({ page }) => {
+  const state = await fixture(page, false, true);
+  await page.getByRole("button", { name: "账户设置" }).click();
+  await page.getByRole("menuitem", { name: "模型设置" }).click();
+  const dialog = page.getByRole("dialog", { name: "模型设置", exact: true });
+  const model = dialog.getByLabel("模型名称", { exact: true });
+  await expect(model).toHaveValue("old-model");
+  await dialog.getByRole("tab", { name: "全站默认", exact: true }).click();
+  await expect(model).toHaveValue("site-chat");
+  await model.fill("unavailable");
+  await dialog.getByRole("button", { name: "测试连接" }).click();
+  await expect(dialog).toContainText("供应商配额不足");
+  expect(state.globalWrites).toHaveLength(0);
+  await model.fill("deepseek-v4.1-flash");
+  await dialog.getByRole("button", { name: "测试连接" }).click();
+  await expect(dialog.getByRole("status")).toContainText("连接测试通过");
+  expect(state.probes).toHaveLength(2);
+  await dialog.getByRole("button", { name: "保存当前配置" }).click();
+  await expect.poll(() => state.globalWrites.length).toBe(1);
+  expect(state.globalWrites[0]).toMatchObject({
+    role: "chat",
+    body: { model: "deepseek-v4.1-flash" },
+  });
+  expect(state.writes).toHaveLength(0);
+  await dialog.getByRole("button", { name: "恢复默认", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "恢复默认", exact: true })).toContainText("old-model");
+  await page.getByRole("button", { name: "确认恢复", exact: true }).click();
+  await expect(model).toHaveValue("old-model");
+  await dialog.getByRole("tab", { name: "个人设置", exact: true }).click();
+  await expect(model).toHaveValue("old-model");
+  await dialog.getByRole("tab", { name: "全站默认", exact: true }).click();
+  await dialog.getByRole("tab", { name: "向量化", exact: true }).click();
+  await model.fill("new-embedding");
+  await dialog.getByRole("button", { name: "保存当前配置" }).click();
+  const confirm = page.getByRole("dialog", { name: "更换全站向量模型" });
+  await expect(confirm).toContainText("可能需要手动重建索引");
+  await confirm.getByRole("button", { name: "取消", exact: true }).click();
+  expect(state.globalWrites).toHaveLength(1);
+  await dialog.getByRole("button", { name: "保存当前配置" }).click();
+  await confirm.getByRole("button", { name: "确认更换" }).click();
+  await expect.poll(() => state.globalWrites.length).toBe(2);
+  expect(state.globalWrites[1]).toMatchObject({
+    role: "embedding",
+    body: { model: "new-embedding", confirmEmbeddingChange: true },
+  });
 });
 
 test("requires a key for a new endpoint, preserves drafts on failure and restores the default", async ({

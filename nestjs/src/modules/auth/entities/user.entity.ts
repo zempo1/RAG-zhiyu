@@ -23,6 +23,9 @@ export class User {
   @Column({ type: "varchar", length: 255, nullable: false })
   password: string;
 
+  @Column({ type: Boolean, name: "is_admin", default: false })
+  isAdmin: boolean;
+
   @Column({ type: "mediumblob", nullable: true, select: false })
   avatar?: Buffer | null;
 
