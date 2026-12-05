@@ -68,6 +68,17 @@ async function openAnswer(page: Page, content = comparison) {
   await expect(page.locator(".message-row.assistant")).toBeVisible();
 }
 
+test("消息栏随宽屏对话区伸缩", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openAnswer(page);
+  const messages = page.locator(".messages-content");
+  const initialWidth = (await messages.boundingBox())!.width;
+  await page.setViewportSize({ width: 1920, height: 900 });
+  await expect.poll(async () => (await messages.boundingBox())!.width).toBeGreaterThan(initialWidth + 200);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(async () => (await messages.boundingBox())!.width).toBeLessThanOrEqual(390);
+});
+
 test("公式显示上下标和箭头，引用可点击，代码保留原样", async ({ page }) => {
   await openAnswer(page, comparison + "\n\n原文公式 $2H_2O \\xrightarrow{光子} O_2$ [1]\n\n`$x^2$`");
   const answer = page.locator(".message-row.assistant");
