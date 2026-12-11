@@ -20,6 +20,7 @@ test("only known public HTTPS model endpoints are accepted for system settings",
   expect(() =>
     assertSystemModelUrl("https://ws-demo.cn-beijing.maas.aliyuncs.com/v1"),
   ).not.toThrow();
+  expect(() => assertSystemModelUrl("https://open.bigmodel.cn/api/paas/v4")).not.toThrow();
   for (const address of [
     "http://api.siliconflow.cn/v1",
     "https://api.siliconflow.cn:4433/v1",
@@ -27,6 +28,10 @@ test("only known public HTTPS model endpoints are accepted for system settings",
     "https://ws-demo.cn-beijing.maas.aliyuncs.com.evil.test/v1",
     "https://api.siliconflow.cn@127.0.0.1/v1",
     "https://api.siliconflow.cn/v1?key=test",
+    "https://open.bigmodel.cn.evil.test/api/paas/v4",
+    "http://open.bigmodel.cn/api/paas/v4",
+    "https://open.bigmodel.cn:8443/api/paas/v4",
+    "https://open.bigmodel.cn/api/paas/v4?key=test",
   ]) {
     expect(() => assertSystemModelUrl(address)).toThrow();
   }

@@ -10,6 +10,7 @@ const PROVIDER_HOSTS = new Set([
   "api.openai.com",
   "api.siliconflow.cn",
   "api.siliconflow.com",
+  "open.bigmodel.cn",
 ]);
 
 export function assertSystemModelUrl(baseUrl: string): void {
@@ -28,7 +29,7 @@ export function assertSystemModelUrl(baseUrl: string): void {
   } catch {
     // Use the same validation error for malformed and unsupported URLs.
   }
-  throw new ApiError(400, "全站模型须使用百炼、硅基流动、DeepSeek 或 OpenAI 的 HTTPS 接口地址");
+  throw new ApiError(400, "全站模型须使用百炼、硅基流动、DeepSeek、OpenAI 或智谱的 HTTPS 接口地址");
 }
 
 const TIMEOUT_MS = 20_000;

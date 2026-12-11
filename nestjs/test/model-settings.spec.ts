@@ -289,3 +289,25 @@ test("normalizes a trailing slash on the zhipu base URL", async () => {
   });
   expect(saved.baseUrl).toBe("https://open.bigmodel.cn/api/paas/v4");
 });
+
+test("accepts the zhipu provider for the global vision default", async () => {
+  const { settings, store } = fixture();
+  const admin = await store.save("users", { username: "owner", isAdmin: true });
+  const fetchMock = jest
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async () => Response.json({ choices: [{ message: { content: "blue" } }] }));
+  try {
+    const saved = await settings.saveSystem(admin.id, "vision", {
+      provider: "zhipu",
+      baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+      model: "glm-4.6v-flash",
+      apiKey: "zhipu-global-key",
+    });
+    expect(saved).toMatchObject({ provider: "zhipu", model: "glm-4.6v-flash" });
+    expect(JSON.parse(fetchMock.mock.calls[0]![1]?.body as string)).not.toHaveProperty(
+      "enable_thinking",
+    );
+  } finally {
+    fetchMock.mockRestore();
+  }
+});
