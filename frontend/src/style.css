@@ -1,4 +1,8 @@
-:root {
+/* 阅读器按需加载的 pdf_viewer.css 会注入 :root { color-scheme: light dark }。
+   它与下面的 :root 同特异性却更晚加载，会把 light-dark() 交给系统外观决定，
+   导致系统深色时浅色主题的页面整体变暗。这里用 html:root 提高特异性，
+   保证主题设置始终优先。 */
+html:root {
   font-family: Inter, system-ui, Avenir, Helvetica, Arial, sans-serif;
   line-height: 1.5;
   font-weight: 400;
@@ -7,7 +11,7 @@
   background-color: var(--bg-app);
 }
 
-:root[data-theme="dark"] {
+html:root[data-theme="dark"] {
   color-scheme: dark;
 }
 
