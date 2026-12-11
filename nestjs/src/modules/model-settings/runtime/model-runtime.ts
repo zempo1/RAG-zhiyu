@@ -58,6 +58,11 @@ export function isDashscopeDeepseekFlash(baseUrl: string, model: string) {
   );
 }
 
+/** Qwen3-VL / Qwen3-Omni 等路由不接受 enable_thinking，发送即 400。 */
+export function supportsThinkingSwitch(model: string) {
+  return /(?:^|\/)qwen3\.(?:5|6|8)/i.test(model);
+}
+
 /** Each environment binding is resolved as a unit; secrets never inherit across a custom URL. */
 export function environmentBindings(config: ConfigService): Record<ModelRole, ModelBinding> {
   const chat: ModelBinding = {

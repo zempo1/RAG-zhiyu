@@ -1,6 +1,9 @@
 import { ApiError } from "../../common/api-error";
-import { isDashscopeDeepseekFlash, isDashscopeModelHost } from "./runtime/model-runtime";
-import type { ModelBinding, ModelRole } from "./runtime/model-runtime";
+import {
+  isDashscopeDeepseekFlash,
+  isDashscopeModelHost,
+  supportsThinkingSwitch,
+} from "./runtime/model-runtime";import type { ModelBinding, ModelRole } from "./runtime/model-runtime";
 
 const PROVIDER_HOSTS = new Set([
   "api.deepseek.com",
@@ -107,7 +110,7 @@ function completionRequest(
   const common = {
     model,
     max_tokens: 256,
-    ...(/^qwen/i.test(model) || isDashscopeDeepseekFlash(baseUrl, model)
+    ...(supportsThinkingSwitch(model) || isDashscopeDeepseekFlash(baseUrl, model)
       ? { enable_thinking: false }
       : {}),
   };

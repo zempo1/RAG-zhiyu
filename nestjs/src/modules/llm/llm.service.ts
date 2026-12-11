@@ -7,6 +7,7 @@ import {
   isDashscopeDeepseekFlash,
   modelBinding,
   redactModelError,
+  supportsThinkingSwitch,
 } from "../model-settings/runtime/model-runtime";
 import {
   ModelUsage,
@@ -59,7 +60,7 @@ export class LlmService {
       maxRetries: 0,
       // Provider-specific switches must not be sent to thinking-only routes.
       // DashScope's native kimi-k3 models support this; kimi/kimi-k3 does not.
-      modelKwargs: /^qwen/i.test(model)
+      modelKwargs: supportsThinkingSwitch(model)
         ? { enable_thinking: execution.thinking ?? false }
         : isDashscopeDeepseekFlash(binding.baseUrl, model)
           ? { enable_thinking: false }
