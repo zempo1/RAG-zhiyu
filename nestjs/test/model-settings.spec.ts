@@ -262,3 +262,30 @@ test("a globally managed embedding key preserves the existing index fingerprint"
   );
   await expect(settings.saveSystem(admin.id, "embedding", custom)).rejects.toThrow("重建知识库");
 });
+
+test("accepts the zhipu provider for a personal vision binding", async () => {
+  const { settings } = fixture();
+  const saved = await settings.save(1, "vision", {
+    provider: "zhipu",
+    baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+    model: "glm-4.6v-flash",
+    apiKey: "zhipu-test-key",
+  });
+  expect(saved).toMatchObject({
+    provider: "zhipu",
+    baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+    model: "glm-4.6v-flash",
+    hasApiKey: true,
+  });
+});
+
+test("normalizes a trailing slash on the zhipu base URL", async () => {
+  const { settings } = fixture();
+  const saved = await settings.save(1, "vision", {
+    provider: "zhipu",
+    baseUrl: "https://open.bigmodel.cn/api/paas/v4/",
+    model: "glm-4.6v-flash",
+    apiKey: "zhipu-test-key",
+  });
+  expect(saved.baseUrl).toBe("https://open.bigmodel.cn/api/paas/v4");
+});

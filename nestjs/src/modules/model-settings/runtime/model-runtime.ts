@@ -5,7 +5,7 @@ import { ApiError } from "../../../common/api-error";
 
 export const MODEL_ROLES = ["chat", "agent", "vision", "queryPlan", "embedding", "rerank"] as const;
 export type ModelRole = (typeof MODEL_ROLES)[number];
-export type ModelProvider = "local" | "dashscope" | "siliconflow" | "openai-compatible";
+export type ModelProvider = "local" | "dashscope" | "siliconflow" | "openai-compatible" | "zhipu";
 export interface ModelBinding {
   provider: ModelProvider;
   baseUrl: string;

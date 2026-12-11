@@ -111,7 +111,7 @@ export class ModelSettingsService {
   private validateBinding(role: ModelRole, input: SaveModelSetting): ModelBinding {
     if (
       !input ||
-      !["dashscope", "siliconflow", "openai-compatible"].includes(input.provider) ||
+      !["dashscope", "siliconflow", "openai-compatible", "zhipu"].includes(input.provider) ||
       (role === "rerank" && input.provider === "openai-compatible")
     )
       throw new ApiError(400, "请选择有效的模型接口协议");
