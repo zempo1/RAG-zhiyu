@@ -16,6 +16,9 @@ function apply(mode: Theme) {
   const root = document.documentElement;
   root.dataset.theme = mode;
   root.classList.toggle("dark", mode === "dark");
+  // 内联样式优先于任何第三方样式表，避免阅读器引入的 pdf_viewer.css
+  // （:root { color-scheme: light dark }）让页面跟随系统深色。
+  root.style.colorScheme = mode;
   current.value = mode;
 }
 

@@ -111,6 +111,30 @@ test("工作区切换主题，设置、文档弹窗、测验与阅读器使用�
   );
 });
 
+test("系统深色时打开阅读器不会覆盖已选浅色主题", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await quizFixture(page);
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await expect(page.locator("#document-sidebar")).toHaveCSS(
+    "background-color",
+    "rgb(255, 255, 255)",
+  );
+
+  await openQuiz(page);
+  await page.getByRole("radio", { name: /A 在相邻节点/ }).click();
+  await page.locator(".quiz-panel .quiz-source-link").click();
+  await expect(page.getByRole("region", { name: "文档阅读器" })).toBeVisible();
+
+  // 阅读器引入的 pdf_viewer.css 含 :root{color-scheme:light dark}；主题设置必须仍然优先。
+  expect(
+    await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme),
+  ).toBe("light");
+  await expect(page.locator("#document-sidebar")).toHaveCSS(
+    "background-color",
+    "rgb(255, 255, 255)",
+  );
+});
+
 test("学习卡片和导图画布切换主题，保留导图节点", async ({ page }) => {
   await page.addInitScript(() => {
     if (!localStorage.getItem("islet.theme")) localStorage.setItem("islet.theme", "dark");
