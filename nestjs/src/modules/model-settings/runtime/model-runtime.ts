@@ -58,9 +58,9 @@ export function isDashscopeDeepseekFlash(baseUrl: string, model: string) {
   );
 }
 
-/** Qwen3-VL / Qwen3-Omni 等路由不接受 enable_thinking，发送即 400。 */
+/** Qwen3-VL / Qwen3-Omni 等路由不接受 enable_thinking，发送即 400；其余 qwen 路由沿用原行为。 */
 export function supportsThinkingSwitch(model: string) {
-  return /(?:^|\/)qwen3\.(?:5|6|8)/i.test(model);
+  return /^qwen/i.test(model) && !/vl|omni/i.test(model);
 }
 
 /** Each environment binding is resolved as a unit; secrets never inherit across a custom URL. */
