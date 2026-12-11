@@ -912,7 +912,12 @@ export class PdfVisualService {
           async () => {
             await scope.stage?.("vision", page.pageNumber, document.numPages);
             let first = await this.vision(input, target, page.pageNumber, index, scope);
-            if ((target.formula || (target.imageObjectBox && first.length === 1 && describesEquation(first[0]))) &&
+            // 普通文字/图解块里出现了公式时，parseVisualBlocks 会把它降级成"无法辨认"的占位块。
+            // 这类区域同样值得走一次公式专用读取 + 独立核验，而不是直接丢弃。
+            const unverifiedFormulaOnly =
+              first.length === 1 && first[0].type === "formula" && !first[0].formula?.latex;
+            if ((target.formula || unverifiedFormulaOnly ||
+                 (target.imageObjectBox && first.length === 1 && describesEquation(first[0]))) &&
                 !first.some(b => b.type === "formula" && b.formula?.latex)) {
               const focus = { ...target, bbox: toPage(fallbackBox), context: "" };
               const pixels = await renderPdfRegion(document, page, focus, scope);

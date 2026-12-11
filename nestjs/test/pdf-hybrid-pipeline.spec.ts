@@ -126,6 +126,41 @@ describe("hybrid PDF recognition", () => {
     expect((await f.run(target))[0].text).toBe("| 条件 | 内容 |");
     expect(calls).toBe(2);
   });
+  it("escalates a formula written as plain text into the verified formula path", async () => {
+    const prompts: string[] = [];
+    const f = setup(
+      async () => {
+        throw new Error("OCR must not run");
+      },
+      async (prompt: string) => {
+        prompts.push(prompt);
+        // 普通读取：模型把公式写进了 ocr 文本，而不是 formula 块
+        if (!/独立逐字符读取/.test(prompt))
+          return JSON.stringify({ blocks: [{ type: "ocr", text: "2H₂O → 4e⁻ + O₂ + 4H⁺" }] });
+        // 公式专用读取与独立核验都返回结构化公式
+        return JSON.stringify({
+          blocks: [
+            {
+              type: "formula",
+              latex:
+                "2\\mathrm{H}_{2}\\mathrm{O}\\xrightarrow{\\text{光子}}4e^{-}+\\mathrm{O}_{2}+4\\mathrm{H}^{+}",
+              transcription: "2H2O 光子→ 4e⁻ + O2 + 4H+",
+              bbox: [0, 0, 1, 1],
+              clear: true,
+            },
+          ],
+        });
+      },
+    );
+    const blocks = await f.run({ ...region, recognition: "vision", context: "" });
+    expect(blocks).toEqual([
+      expect.objectContaining({
+        type: "formula",
+        formula: expect.objectContaining({ status: "verified" }),
+      }),
+    ]);
+    expect(prompts.filter((prompt) => /独立逐字符读取/.test(prompt))).toHaveLength(2);
+  });
   it("rejects repeated invalid text without persisting a recognition or region result", async () => {
     const f = setup(
       async () => {
