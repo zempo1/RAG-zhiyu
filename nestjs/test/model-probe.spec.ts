@@ -199,6 +199,8 @@ test.each([
   ["qwen3.8-max-0902", true],
   ["Qwen/Qwen3-VL-8B-Instruct", false],
   ["Qwen/Qwen3-Omni-30B-A3B-Instruct", false],
+  ["Qwen/Qwen3-8B", true],
+  ["qwen-plus", true],
   ["glm-4.6v-flash", false],
 ])("supportsThinkingSwitch(%s) === %s", (model, expected) => {
   expect(supportsThinkingSwitch(model)).toBe(expected);

@@ -2,7 +2,7 @@
 import { Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { ApiError } from "../../../common/api-error";
-import { modelBinding } from "../../model-settings/runtime/model-runtime";
+import { modelBinding, supportsThinkingSwitch } from "../../model-settings/runtime/model-runtime";
 import { QueryMode, HistoryTurn } from "../quality.types";
 
 @Injectable()
@@ -50,7 +50,7 @@ export class QualityModelsService {
         model: binding.model,
         temperature: 0,
         max_tokens: 1024,
-        ...(/^qwen/i.test(binding.model) ? { enable_thinking: false } : {}),
+        ...(supportsThinkingSwitch(binding.model) ? { enable_thinking: false } : {}),
         response_format: { type: "json_object" },
         messages: [
           {

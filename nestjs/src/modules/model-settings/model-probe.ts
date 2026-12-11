@@ -3,7 +3,8 @@ import {
   isDashscopeDeepseekFlash,
   isDashscopeModelHost,
   supportsThinkingSwitch,
-} from "./runtime/model-runtime";import type { ModelBinding, ModelRole } from "./runtime/model-runtime";
+} from "./runtime/model-runtime";
+import type { ModelBinding, ModelRole } from "./runtime/model-runtime";
 
 const PROVIDER_HOSTS = new Set([
   "api.deepseek.com",
