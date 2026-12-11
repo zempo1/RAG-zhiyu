@@ -60,6 +60,9 @@ function flightsFor(scope: ParseContext) {
 const sha256 = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 const reactionReadVersion = sha256("literal-species-v2:" + REACTION_PROMPT);
 const routingVersion = "ocr-repeated-columns-v2";
+/** 输出撞上长度上限后的第二次读取：要求更短，避免同样的提示词再次写飞。 */
+const TERSE_RETRY_PROMPT =
+  "\n上次输出超过长度上限被截断。这次只输出最关键的要点：整段不超过 300 字，表格最多 20 行，图解只写节点、连线方向与可辨认的数据，禁止重复描述同一条路径。";
 export interface VisualBlock {
   type: Exclude<ContentType, "native">;
   text: string;
@@ -535,7 +538,7 @@ export class PdfVisualService {
       ? AbortSignal.any([scope.signal, deadline.signal])
       : deadline.signal;
     try {
-      const request = async (repair = false, field?: string) => {
+      const request = async (repair = false, field?: string, terse = false) => {
         signal.throwIfAborted();
         await scope.guard?.();
         scope.beforeRequest?.();
@@ -584,6 +587,7 @@ export class PdfVisualService {
                     (region.formula ? "\n该区域由版面模型识别为公式，请重点核对符号。" : "") +
                     (repair ? "\n上次输出格式校验失败" + (field ? "，失败字段为 " + field : "") +
                       "。请只返回 {\"blocks\":[...]}。每个文字、表格或图解块的 text 都必须是单个 JSON 字符串，表格用 Markdown 表格字符串。" : "") +
+                    (terse ? TERSE_RETRY_PROMPT : "") +
                     "\n当前输入：局部图片或图表，勿推测裁剪外的内容。\n附近原生文字（只作为上下文，不要重复输出）：\n" +
                     region.context,
               undefined,
@@ -721,8 +725,9 @@ export class PdfVisualService {
         return decode(raw);
       } catch (error) {
         signal.throwIfAborted();
-        // Repeating the same image/prompt cannot repair an exhausted output budget.
-        if (error instanceof ModelOutputError && error.reason === "length") throw error;
+        // 输出被长度上限截断时，换更短的指令再读一次；仍截断就抛出，避免无限重试。
+        if (error instanceof ModelOutputError && error.reason === "length" && !verification)
+          return decode(await request(false, undefined, true));
         if (!(error instanceof VisionOutputError || error instanceof ModelOutputError)) throw error;
         return decode(await request(true, error instanceof VisionOutputError ? error.field : undefined));
       }
