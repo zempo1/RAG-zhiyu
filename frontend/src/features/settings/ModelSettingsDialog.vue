@@ -60,6 +60,7 @@
               />
               <el-option label="阿里云百炼" value="dashscope" />
               <el-option label="硅基流动" value="siliconflow" />
+              <el-option v-if="role !== 'rerank'" label="智谱 BigModel" value="zhipu" />
               <el-option
                 v-if="role !== 'rerank'"
                 label="其他 OpenAI 兼容接口"
@@ -80,7 +81,7 @@
                 : "填写 Base URL，包含 /v1 等前缀，不包含 /chat/completions 或 /embeddings。"
             }}</span>
             <span v-if="isGlobal" class="field-hint">
-              全站默认支持百炼、硅基流动、DeepSeek 和 OpenAI 的 HTTPS 接口地址。
+              全站默认支持百炼、硅基流动、智谱、DeepSeek 和 OpenAI 的 HTTPS 接口地址。
             </span>
           </el-form-item>
           <el-form-item label="模型名称" for="model-name" prop="model">
@@ -417,6 +418,7 @@ function chooseProvider() {
       role.value === "rerank"
         ? "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank"
         : "https://dashscope.aliyuncs.com/compatible-mode/v1";
+  else if (draft.provider === "zhipu") draft.baseUrl = "https://open.bigmodel.cn/api/paas/v4";
   if (role.value === "embedding") draft.sendDimensions = draft.provider === "dashscope";
 }
 function importLegacy() {
