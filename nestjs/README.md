@@ -132,7 +132,7 @@ POST /api/chat 返回 answer/citations；POST /api/stream-chat 保留默认 toke
 
 `QuizzesModule` 与已有摘要接口并存，题集使用 `quizzes`，练习记录使用 `quiz_attempts`。已有数据库运行 `npm run schema:upgrade`，空数据库运行 `npm run migration:run`；升级脚本包含可重复执行的 `Quizzes1794873600000`，应用启动仍只检查结构。升级不会清理旧摘要、旧题集和历史成绩。
 
-测验接口：`POST /api/quizzes/generate` 接收 `documentId`、`singleCount`、`multipleCount` 和 UUID `requestId`，总题数 1～20，返回 202 后轮询已有任务接口。任务 `kind=quiz`，成功展示 `quizResult={quizId}`，取消和重试沿用 `/api/tasks/:id/cancel`、`retry`。SQL 为任务事实来源，支持 memory 和独立 BullMQ `quiz` 队列。仅从固定版本原文分块选材，每批最多两题，最多一次格式修复，整套通过校验后原子保存；生成中替换上传、重建索引或删源会撤销发布权限。
+测验接口：`POST /api/quizzes/generate` 接收 `documentId`、`singleCount`、`multipleCount` 和 UUID `requestId`，总题数 1～20，返回 202 后轮询已有任务接口。任务 `kind=quiz`，成功展示 `quizResult={quizId}`，取消和重试沿用 `/api/tasks/:id/cancel`、`retry`。SQL 为任务事实来源，支持 memory 和独立 BullMQ `quiz` 队列。仅从固定版本原文分块选材，每批最多两题，最多一次格式修复，整套通过校验后原子保存；题目只考原文讲解的学科知识点，提示不附带页码和标题元数据，页码、章节标题等文档结构题在校验阶段被拒绝并重出；生成中替换上传、重建索引或删源会撤销发布权限。
 
 `GET /api/quizzes/workspace?knowledgeBaseId=...` 返回题集与任务；`GET/DELETE /api/quizzes/:id` 查看或删除题集。`POST /api/quizzes/:id/attempts {requestId}` 创建练习；使用新 UUID 重新练习，旧成绩保留。`GET /api/quiz-attempts/:id` 恢复作答；`PATCH /api/quiz-attempts/:id/progress` 接收 `currentIndex?`、`questionId?`、`selectedOptionIds?`、`submit?`。单选一项，多选任意非空选择均可提交；完全匹配才得分，每题等权百分制。重复相同提交幂等，不同答案返回 409。未提交题绝不返回答案和解析；已提交题只在对应练习中展示答案与逐项解析。
 
