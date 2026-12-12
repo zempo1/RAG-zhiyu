@@ -23,7 +23,7 @@ export type Answers = Record<string, QuizAnswer>;
 export const OPTION_IDS = ["A", "B", "C", "D"];
 export { generationEvidenceSources as quizEvidenceSources } from "../documents/generation-sources";
 export class QuizValidationError extends ApiError {
-  constructor(reason: string) {
+  constructor(readonly reason: string) {
     super(502, `测验校验失败：${reason}`);
   }
 }
@@ -31,6 +31,24 @@ export function cleanQuizKnowledgePoint(value: unknown): string {
   return typeof value === "string"
     ? Array.from(value.normalize("NFKC").replace(/\s+/gu, " ").trim()).slice(0, 40).join("")
     : "";
+}
+/**
+ * 测验必须考查原文讲解的学科知识。页码、章节编号、标题、目录、版式只是原文的定位信息，
+ * 据此出题等于考文档结构而不是知识点，因此在生成与校验两处都要拦截。
+ */
+export function documentStructureQuestionReason(stem: string): string {
+  const text = stem.normalize("NFKC");
+  if (/第\s*[0-9０-９一二三四五六七八九十百千零两]+\s*页/u.test(text))
+    return "题目不得考查页码，应改为考查原文中的学科知识点";
+  if (/(?:哪|那|几|本|该|此|前|后|上|下)\s*页|页码|页数|页眉|页脚/u.test(text))
+    return "题目不得考查页码，应改为考查原文中的学科知识点";
+  if (/第\s*[0-9０-９一二三四五六七八九十百千零两]+\s*[章节篇课讲]/u.test(text))
+    return "题目不得考查章节编号，应改为考查原文中的学科知识点";
+  if (/(?:哪|那|几|本|该|此|上|下)\s*(?:一)?\s*[章节篇课讲]/u.test(text))
+    return "题目不得考查章节标题或文档结构，应改为考查原文中的学科知识点";
+  if (/章节|目录|标题|排版|版式/u.test(text))
+    return "题目不得考查章节标题或文档结构，应改为考查原文中的学科知识点";
+  return "";
 }
 export function normalizeQuizTopic(label: string): string {
   return cleanQuizKnowledgePoint(label)
@@ -100,26 +118,33 @@ export function normalizeQuestions(
     )
       return invalid();
     const stem = q.stem.trim();
+    const structure = documentStructureQuestionReason(stem);
+    if (structure) return invalid(structure);
     const key = stem.replace(/[\s\p{P}]/gu, "").toLowerCase();
     if (seen.has(key)) return invalid("题干与已生成的题目重复");
     seen.add(key);
     if (q.type === "SINGLE") singles++;
+    const label = `第 ${index + 1} 题`;
     if (!Array.isArray(q.options) || q.options.length !== 4)
-      return invalid("每题必须包含 A～D 四个选项");
+      return invalid(`${label}必须包含 A～D 四个选项`);
     const options = OPTION_IDS.map((id) => {
       const o = q.options.find((v: any) => v?.id === id);
       if (typeof o?.text !== "string" || !o.text.trim() || o.text.length > 3000) return invalid();
       return { id, text: o.text.trim() };
     });
-    if (new Set(options.map((o) => o.text)).size !== 4) return invalid("同一题存在重复选项");
+    if (new Set(options.map((o) => o.text)).size !== 4) return invalid(`${label}存在重复选项`);
     const correct = q.correctOptionIds;
     if (
       !Array.isArray(correct) ||
       correct.some((id: any) => !OPTION_IDS.includes(id)) ||
-      new Set(correct).size !== correct.length ||
-      (q.type === "SINGLE" ? correct.length !== 1 : correct.length < 2 || correct.length > 3)
+      new Set(correct).size !== correct.length
     )
-      return invalid("正确选项编号或数量不符合题型要求");
+      return invalid(`${label}的正确答案编号无效，只能从 A B C D 中选择且不得重复`);
+    if (q.type === "SINGLE" ? correct.length !== 1 : correct.length < 2 || correct.length > 3)
+      return invalid(
+        `${label}声明为${q.type === "SINGLE" ? "单选" : "多选"}，但有 ${correct.length} 个正确答案，` +
+          (q.type === "SINGLE" ? "单选题需要恰好 1 个" : "多选题需要 2～3 个"),
+      );
     if (typeof q.explanation !== "string" || !q.explanation.trim() || q.explanation.length > 6000)
       return invalid("缺少有效的题目解析");
     const optionExplanations: Record<string, string> = {};
