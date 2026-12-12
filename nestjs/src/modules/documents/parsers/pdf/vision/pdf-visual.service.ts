@@ -215,7 +215,7 @@ export class PdfVisualService {
     return createHash("sha256")
       .update(
         JSON.stringify({
-          parser: "pdf-adaptive-v3-verified-formulas",
+          parser: "pdf-adaptive-v4-formula-escalation",
           prompt: [PDF_VISION_PROMPT, FORMULA_FIELDS, FORMULA_VERIFICATION_PROMPT],
           scale: 2,
           maxPixels: 8000000,
@@ -936,10 +936,19 @@ export class PdfVisualService {
               // rectangle. A model bbox is useful only inside a composite figure.
               const standalone = first.length === 1 && (target.imageObjectBox || target.formula);
               const box = standalone ? fallbackBox : block.formulaBox ?? fallbackBox;
-              const focus = { ...target, bbox: toPage(box), context: "", scaleLimit: undefined };
+              // 核验必须看与首读完全相同的像素：模型给的 bbox 偶尔只框住公式的一部分，
+              // 用它再裁一次会把上下标/电荷切掉，导致两次读取必然不一致。
+              const focus = { ...target, bbox: toPage(fallbackBox), context: "", scaleLimit: undefined };
               const crop = await renderPdfRegion(document, page, focus, scope);
               const second = await this.vision(crop, focus, page.pageNumber, index, scope, true);
               let checked = verifiedFormula(block, second.length === 1 ? second[0] : undefined);
+              // 核验这次没给出可用公式（空结果或 clear=false）时再独立读一次：
+              // 模型偶发"看不清"不该直接判死，两次都读不出来才判无法可靠辨认。
+              const usable = second.length === 1 && !!second[0].formula?.latex;
+              if (!usable && !!block.formula?.latex && checked.formula?.status !== "verified") {
+                const again = await this.vision(crop, focus, page.pageNumber, index, scope, true);
+                if (again.length === 1) checked = verifiedFormula(block, again[0]);
+              }
               if (standalone && checked.formula?.status === "uncertain") {
                 const a = await this.vision(crop, focus, page.pageNumber, index, scope, "reaction");
                 if (a) {
@@ -1030,6 +1039,8 @@ export class PdfVisualService {
         join(path, stem + ".json"),
         JSON.stringify({
           geometryVersion: 1,
+          // 解析管线版本：改公式核验逻辑时递增，既让旧缓存失效，也便于确认线上跑的是哪一版。
+          visionPipeline: 2,
           reactionReadVersion,
           formulaGeometryVersion: 4,
           blocks,

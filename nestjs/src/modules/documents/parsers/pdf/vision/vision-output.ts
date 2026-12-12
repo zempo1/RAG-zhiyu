@@ -62,20 +62,24 @@ const notation = (s: string) =>
     .replace(/^\$\$?|\$\$?$/g, "")
     .replace(/\\(?:left|right)(?=[()[\]{}|])/g, "")
     .replace(/\\(?:,|;|!|quad\b|qquad\b)/g, "")
-    .replace(/\\mathrm\{([A-Za-z0-9]+)\}/g, "$1")
+    .replace(/\\(?:mathrm|text)\{([^{}]*)\}/g, "$1")
     .replace(/([_^])\{([A-Za-z0-9+-])\}/g, "$1$2")
     .replace(/\s+/g, "");
 
 export function verifiedFormula(first: VisualBlock, second?: VisualBlock): VisualBlock {
   const a = first.formula,
     b = second?.formula;
+  // LaTeX 才是最终渲染的产物，两次独立读取必须逐字符一致。
+  // transcription 只是人读的辅助文本，措辞差异（"箭头" vs "→"、"加" vs "+"）
+  // 不应否决一个 LaTeX 完全一致的公式。
   if (
     !a ||
     !b ||
     !a.latex ||
     !a.transcription ||
-    notation(a.latex) !== notation(b.latex) ||
-    notation(a.transcription) !== notation(b.transcription)
+    !b.latex ||
+    !b.transcription ||
+    notation(a.latex) !== notation(b.latex)
   )
     return uncertainFormula();
   return {

@@ -161,6 +161,45 @@ describe("hybrid PDF recognition", () => {
     ]);
     expect(prompts.filter((prompt) => /独立逐字符读取/.test(prompt))).toHaveLength(2);
   });
+  it("accepts a formula when a later independent verification read agrees", async () => {
+    let verifications = 0;
+    const f = setup(
+      async () => {
+        throw new Error("OCR must not run");
+      },
+      async (prompt: string) => {
+        if (!/独立逐字符读取/.test(prompt))
+          return JSON.stringify({
+            blocks: [
+              {
+                type: "formula",
+                latex: "2H_2O \\rightarrow 4e^- + O_2 + 4H^+",
+                transcription: "2H2O → 4e- + O2 + 4H+",
+                bbox: [0, 0, 1, 1],
+                clear: true,
+              },
+            ],
+          });
+        verifications++;
+        // 第一次核验模型"看不清"，第二次才给出可用结果
+        if (verifications === 1) return JSON.stringify({ blocks: [] });
+        return JSON.stringify({
+          blocks: [
+            {
+              type: "formula",
+              latex: "2H_2O \\rightarrow 4e^- + O_2 + 4H^+",
+              transcription: "2H2O → 4e- + O2 + 4H+",
+              bbox: [0, 0, 1, 1],
+              clear: true,
+            },
+          ],
+        });
+      },
+    );
+    const blocks = await f.run({ ...region, recognition: "vision", context: "" });
+    expect(blocks[0].formula?.status).toBe("verified");
+    expect(verifications).toBe(2);
+  });
   it("rejects repeated invalid text without persisting a recognition or region result", async () => {
     const f = setup(
       async () => {

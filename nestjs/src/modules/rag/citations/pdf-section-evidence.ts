@@ -4,8 +4,22 @@ import type { RegionBox } from "../../documents/parsers/parsed-document";
 type Part = NonNullable<Citation["sourceSegments"]>[number];
 type Line = { page: number; y: number; height: number; left: number; text: string; parts: Part[] };
 const heading =
-  /^(?:\d{1,3}[\.．、]\s*|[一二三四五六七八九十]+、\s*|第[一二三四五六七八九十\d]+[章节讲]\s*)(\S.*)$/u;
-const list = /^(?:([•●▪◦‣➢\uF0B7]|[①-⑳])|[-–*]\s+|[（(]\d+[）)])\s*/u;
+  /^(?:第[一二三四五六七八九十\d]+[章节讲]\s*|[一二三四五六七八九十]+、\s*|[（(][一二三四五六七八九十百]+[）)]\s*|\d{1,3}[\.．、]\s*)(\S.*)$/u;
+/** 标题层级：1=章/中文序号/（三），2=1.，3=（1）。子级标题不结束父级小节。 */
+function headingLevel(text: string) {
+  if (/^第[一二三四五六七八九十\d]+[章节讲]/.test(text)) return 1;
+  if (/^[一二三四五六七八九十]+、/.test(text)) return 1;
+  if (/^[（(][一二三四五六七八九十百]+[）)]/.test(text)) return 1;
+  if (/^[（(]\d+[）)]/.test(text)) return 3;
+  if (/^\d{1,3}[\.．、]/.test(text)) return 2;
+  return 0;
+}
+/** 标题正文：去掉“（三）”这类序号与“【举例】/（补充）”后缀，便于和问题比对。 */
+function headingCore(text: string) {
+  const matched = heading.exec(text)?.[1] ?? "";
+  return matched.split(/[【\[（(]/u)[0] ?? "";
+}
+const list = /^(?:([•●▪◦‣➢\uF0B7]|[①-⑳])|[-–*]\s+|[（(]\d+[）)]\.?)\s*/u;
 const normalized = (value: string) =>
   value
     .normalize("NFKC")
@@ -14,8 +28,8 @@ const normalized = (value: string) =>
 export function pdfSectionQueryMayMatch(text: string, query: string) {
   const candidate = normalized(text),
     wanted = normalized(query);
-  for (let i = 0; i <= Math.min(wanted.length - 5, 120); i++)
-    if (candidate.includes(wanted.slice(i, i + 5))) return true;
+  for (let i = 0; i <= Math.min(wanted.length - 4, 120); i++)
+    if (candidate.includes(wanted.slice(i, i + 4))) return true;
   return false;
 }
 const boxOf = (part: Part) => part.location.anchors![0].rects[0];
@@ -134,10 +148,10 @@ export function pdfSectionEvidence(
   if (!page || wanted.length < 5 || seed.location?.table || seed.sourceSegments) return;
   const lines = nativeLines(neighbors);
   const start = lines.findIndex((line) => {
-    const title = normalized(heading.exec(line.text)?.[1] ?? "");
+    const title = normalized(headingCore(line.text));
     return (
       line.page === page &&
-      title.length >= 5 &&
+      title.length >= 2 &&
       wanted.includes(title) &&
       line.parts.some(
         (part) =>
@@ -146,6 +160,7 @@ export function pdfSectionEvidence(
     );
   });
   if (start < 0 || parallelColumns(lines[start])) return;
+  const level = headingLevel(lines[start].text);
   const selected = [lines[start]];
   let listMarker = "",
     listLeft = 0,
@@ -154,7 +169,9 @@ export function pdfSectionEvidence(
     if (margin(line, lines)) continue;
     const prior = selected.at(-1)!,
       marker = list.exec(line.text);
-    if (heading.test(line.text) || parallelColumns(line) || line.page - prior.page > 1) break;
+    const depth = headingLevel(line.text);
+    if ((depth > 0 && depth <= level) || parallelColumns(line) || line.page - prior.page > 1)
+      break;
     if (line.page !== prior.page) {
       if (prior.y < 0.72 || line.y > 0.22) break;
       if (itemCount) {
@@ -189,7 +206,7 @@ export function pdfSectionEvidence(
   if (selected.reduce((length, line) => length + line.text.length, 0) > 6000) return;
   const parts = selected.flatMap((line) => line.parts);
   const ids = [...new Set(parts.flatMap((part) => part.chunkIds))];
-  const title = heading.exec(selected[0].text)![1].trim();
+  const title = headingCore(selected[0].text).trim();
   return {
     ...seed,
     number: 0,

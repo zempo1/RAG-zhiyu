@@ -5,5 +5,8 @@ frontend/dist/
 .shared/
 .trae/
 .agent/
+.dsh-bundles/
+.tmp/
 frontend/test-results/
 frontend/playwright-report/
+.superpowers/
