@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// 本地构建 → 打包 → 上传 → 触发服务器部署
+// 本地构建 → 打包 → 单条 SSH 连接上传并部署
 // 用法:
 //   DEPLOY_TARGET=root@110.41.80.10 node deploy/build-and-push.mjs
 //   DEPLOY_TARGET=root@110.41.80.10 node deploy/build-and-push.mjs --skip-build
 //   DEPLOY_TARGET=root@110.41.80.10 node deploy/build-and-push.mjs --rollback
 //
-// 认证由外部 ssh 提供（密钥 / agent / askpass），脚本内不保存任何密码。
+// 认证由外部 ssh 提供（密钥 / agent / 交互式密码），脚本内不保存任何密码。
+// 整条链路只建立一次 SSH 连接：服务器短时间内被连太多次会被限流。
 
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -21,9 +22,9 @@ const rollback = args.includes('--rollback');
 const target = process.env.DEPLOY_TARGET;
 const deployDir = process.env.DEPLOY_DIR || '/opt/AI-RAG';
 
-const REMOTE_SCRIPT = '/tmp/ai-rag-remote.sh';
-const REMOTE_ARTIFACT = '/tmp/ai-rag-artifact.tar.gz';
-const REMOTE_BUNDLE = '/tmp/ai-rag-repo.bundle';
+const REMOTE_DIR = '/tmp/ai-rag-deploy';
+const REMOTE_SCRIPT = `${REMOTE_DIR}/remote.sh`;
+const STATE_FILE = path.join(ROOT, '.tmp', 'deploy-state.json');
 
 const say = (m) => console.log(`\n▸ ${m}`);
 const fail = (m) => {
@@ -54,13 +55,13 @@ function capture(cmd, argv, cwd = ROOT) {
   return out;
 }
 
-// 只关心退出码的探测命令（例如判断 commit 是否为祖先）
+// 只关心退出码
 function succeeds(cmd, argv, cwd = ROOT) {
   const res = spawnSync(cmd, argv, { stdio: 'ignore', cwd, env: process.env });
   return !res.error && res.status === 0;
 }
 
-// 读输出但不因失败退出（用于探测服务器 HEAD 这类可缺省的信息）
+// 读输出但失败不退出（探测类信息）
 function tryCapture(cmd, argv, cwd = ROOT) {
   const tmp = path.join(os.tmpdir(), `ai-rag-try-${Date.now()}-${Math.random().toString(16).slice(2)}.out`);
   const fd = fs.openSync(tmp, 'w');
@@ -101,17 +102,27 @@ function countFiles(dir, filter) {
   return n;
 }
 
-function sha256(file) {
-  return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+const sha256 = (file) => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+
+// 用文件句柄作为 stdin，一次性把内容喂给远端命令
+function sshWithStdin(remoteCommand, localFile) {
+  const fd = fs.openSync(localFile, 'r');
+  const res = spawnSync('ssh', [target, remoteCommand], {
+    stdio: [fd, 'inherit', 'inherit'],
+    env: process.env,
+  });
+  fs.closeSync(fd);
+  if (res.error) fail(`ssh 无法执行: ${res.error.message}`);
+  return res.status;
 }
 
 if (!target) fail('缺少 DEPLOY_TARGET，例如 DEPLOY_TARGET=root@110.41.80.10');
 
 // ---------- 回滚 ----------
 if (rollback) {
-  say(`上传服务器脚本并回滚 ${deployDir}`);
-  run('scp', [path.join(ROOT, 'deploy', 'remote.sh'), `${target}:${REMOTE_SCRIPT}`]);
-  run('ssh', [target, `bash ${REMOTE_SCRIPT} --rollback`]);
+  say(`回滚 ${deployDir}（单条 SSH 连接）`);
+  const code = sshWithStdin(`cat > /tmp/ai-rag-remote.sh && bash /tmp/ai-rag-remote.sh --rollback`, path.join(ROOT, 'deploy', 'remote.sh'));
+  if (code !== 0) fail(`回滚失败（退出码 ${code}）`);
   say('回滚完成');
   process.exit(0);
 }
@@ -138,8 +149,8 @@ if (skipBuild) {
   runNpm('build', path.join(ROOT, 'frontend'));
 }
 
-// ---------- 3. 打包 ----------
-say('3/6 生成 manifest 并打包');
+// ---------- 3. 打包产物 ----------
+say('3/6 生成 manifest 并打包产物');
 const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-rag-artifact-'));
 const copyInto = (src, dest) => {
   if (!fs.existsSync(src)) fail(`构建产物缺失: ${src}`);
@@ -148,16 +159,11 @@ const copyInto = (src, dest) => {
     fs.copyFileSync(src, dest);
     return;
   }
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-  // 注意：Node 的 fs.cpSync 在部分 Windows 环境下会直接让进程崩溃
+  fs.mkdirSync(dest, { recursive: true });
+  // Node 的 fs.cpSync 在部分 Windows 环境下会直接让进程崩溃
   // （0xC0000409 STATUS_STACK_BUFFER_OVERRUN），改用系统自带复制工具。
   if (isWin) {
-    fs.mkdirSync(dest, { recursive: true });
-    const res = spawnSync(
-      'robocopy',
-      [src, dest, '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/R:1', '/W:1'],
-      { stdio: 'inherit' },
-    );
+    const res = spawnSync('robocopy', [src, dest, '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/R:1', '/W:1'], { stdio: 'inherit' });
     if (res.error) fail(`robocopy 无法执行: ${res.error.message}`);
     if (res.status > 7) fail(`robocopy 复制失败（退出码 ${res.status}）`);
   } else {
@@ -166,10 +172,7 @@ const copyInto = (src, dest) => {
 };
 copyInto(path.join(ROOT, 'nestjs', 'dist'), path.join(staging, 'nestjs', 'dist'));
 copyInto(path.join(ROOT, 'frontend', 'dist'), path.join(staging, 'frontend', 'dist'));
-copyInto(
-  path.join(ROOT, 'nestjs', 'scripts', 'upgrade-schema.cjs'),
-  path.join(staging, 'nestjs', 'scripts', 'upgrade-schema.cjs'),
-);
+copyInto(path.join(ROOT, 'nestjs', 'scripts', 'upgrade-schema.cjs'), path.join(staging, 'nestjs', 'scripts', 'upgrade-schema.cjs'));
 
 const manifest = {
   commit,
@@ -189,36 +192,59 @@ console.log(`  后端 js: ${manifest.artifacts.nestjsDist}，前端文件: ${man
 const artifact = path.join(os.tmpdir(), `ai-rag-artifact-${Date.now()}.tar.gz`);
 // 显式列出成员，避免归档里出现 "./" 前缀（服务器端按精确路径校验）
 run('tar', ['-czf', artifact, '-C', staging, 'manifest.json', 'nestjs', 'frontend']);
-const sizeMb = (fs.statSync(artifact).size / 1024 / 1024).toFixed(1);
-console.log(`  产物: ${artifact} (${sizeMb} MB)`);
+console.log(`  产物: ${(fs.statSync(artifact).size / 1024 / 1024).toFixed(1)} MB`);
 fs.rmSync(staging, { recursive: true, force: true });
 
 // ---------- 3.5 提交包（服务器访问 GitHub 不稳定时的兜底） ----------
 say('3/6 生成提交包');
-const serverHead = tryCapture('ssh', [target, `git -C ${deployDir} rev-parse HEAD`]);
+let baseCommit = tryCapture('ssh', [target, `git -C ${deployDir} rev-parse HEAD`]);
+if (!baseCommit && fs.existsSync(STATE_FILE)) {
+  try {
+    baseCommit = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')).lastCommit || '';
+    if (baseCommit) console.log(`  无法读取服务器 HEAD，改用本地记录的 ${baseCommit.slice(0, 8)}`);
+  } catch {
+    baseCommit = '';
+  }
+}
 const bundle = path.join(os.tmpdir(), `ai-rag-repo-${Date.now()}.bundle`);
 // 注意顺序：必须是 `HEAD --not <sha>`；写成 `--not <sha> HEAD` 会把 HEAD 也排除掉，
 // git 会报 "Refusing to create empty bundle"。
 const bundleArgs = ['bundle', 'create', bundle, 'HEAD'];
-if (serverHead && succeeds('git', ['merge-base', '--is-ancestor', serverHead, commit])) {
-  bundleArgs.push('--not', serverHead);
-  console.log(`  增量包：基于服务器当前 ${serverHead.slice(0, 8)}`);
+if (baseCommit && succeeds('git', ['merge-base', '--is-ancestor', baseCommit, commit])) {
+  bundleArgs.push('--not', baseCommit);
+  console.log(`  增量包：基于 ${baseCommit.slice(0, 8)}`);
 } else {
-  console.log('  全量包（服务器缺少共同祖先或无法读取其 HEAD）');
+  console.log('  全量包（缺少共同祖先）');
 }
 run('git', bundleArgs);
 console.log(`  提交包: ${(fs.statSync(bundle).size / 1024).toFixed(1)} KB`);
 
-// ---------- 4. 上传 ----------
-say(`4/6 上传到 ${target}`);
-run('scp', [path.join(ROOT, 'deploy', 'remote.sh'), `${target}:${REMOTE_SCRIPT}`]);
-run('scp', [artifact, `${target}:${REMOTE_ARTIFACT}`]);
-run('scp', [bundle, `${target}:${REMOTE_BUNDLE}`]);
+// ---------- 4. 组装传输包 ----------
+say('4/6 组装传输包');
+const payloadStage = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-rag-payload-'));
+fs.copyFileSync(path.join(ROOT, 'deploy', 'remote.sh'), path.join(payloadStage, 'remote.sh'));
+fs.copyFileSync(artifact, path.join(payloadStage, 'artifact.tar.gz'));
+fs.copyFileSync(bundle, path.join(payloadStage, 'repo.bundle'));
+const payload = path.join(os.tmpdir(), `ai-rag-payload-${Date.now()}.tar.gz`);
+run('tar', ['-czf', payload, '-C', payloadStage, 'remote.sh', 'artifact.tar.gz', 'repo.bundle']);
+console.log(`  传输包: ${(fs.statSync(payload).size / 1024 / 1024).toFixed(1)} MB`);
+fs.rmSync(payloadStage, { recursive: true, force: true });
 fs.rmSync(artifact, { force: true });
 fs.rmSync(bundle, { force: true });
 
-// ---------- 5. 远程执行 ----------
-say('5/6 远程部署（服务器只解包，不编译）');
-run('ssh', [target, `bash ${REMOTE_SCRIPT} ${REMOTE_ARTIFACT} ${REMOTE_BUNDLE}`]);
+// ---------- 5. 一条 SSH 完成上传与部署 ----------
+say('5/6 上传并部署（单条 SSH 连接，服务器不编译）');
+const remoteCommand = [
+  `rm -rf ${REMOTE_DIR}`,
+  `mkdir -p ${REMOTE_DIR}`,
+  `tar -xzf - -C ${REMOTE_DIR}`,
+  `bash ${REMOTE_SCRIPT} ${REMOTE_DIR}/artifact.tar.gz ${REMOTE_DIR}/repo.bundle`,
+].join(' && ');
+const code = sshWithStdin(remoteCommand, payload);
+fs.rmSync(payload, { force: true });
+if (code !== 0) fail(`远程部署失败（退出码 ${code}）`);
 
+// ---------- 6. 记录状态 ----------
+fs.mkdirSync(path.dirname(STATE_FILE), { recursive: true });
+fs.writeFileSync(STATE_FILE, JSON.stringify({ lastCommit: commit, deployedAt: new Date().toISOString() }, null, 2));
 say(`6/6 完成: ${commit.slice(0, 8)} ${subject}`);
