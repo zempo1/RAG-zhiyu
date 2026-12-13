@@ -6,6 +6,83 @@ import { join } from "node:path";
 import { PdfVisualService } from "../src/modules/documents/parsers/pdf/vision/pdf-visual.service";
 import { parseVisualBlocks } from "../src/modules/documents/parsers/pdf/vision/vision-output";
 import { decodeVisualBlocks } from "../src/modules/documents/parsers/pdf/vision/vision-output";
+import { verifiedFormula } from "../src/modules/documents/parsers/pdf/vision/vision-output";
+import { ModelOutputError } from "../src/modules/llm/llm.types";
+
+const formulaBlock = (latex: string, transcription: string) => ({
+  type: "formula" as const,
+  text: "",
+  formula: { status: "uncertain" as const, latex, transcription },
+});
+
+it("verifies a formula when both reads agree on LaTeX even if the transcription is worded differently", () => {
+  const first = formulaBlock(
+    "2\\mathrm{H_2O} \\xrightarrow{\\text{光子}} 4\\mathrm{e^-} + \\mathrm{O_2} + 4\\mathrm{H^+}",
+    "2H2O 光子箭头 4e- 加 O2 加 4H+",
+  );
+  const second = formulaBlock(
+    "2H_2O \\xrightarrow{\\text{光子}} 4e^- + O_2 + 4H^+",
+    "2H2O 光子→ 4e- + O2 + 4H+",
+  );
+  expect(verifiedFormula(first as any, second as any).formula).toMatchObject({
+    status: "verified",
+    latex: first.formula.latex,
+  });
+});
+
+it("rejects a formula when the two reads disagree on LaTeX", () => {
+  const first = formulaBlock("2H_2O \\rightarrow 4e^- + O_2 + 4H^+", "2H2O → 4e- + O2 + 4H+");
+  const second = formulaBlock("2H_2O \\rightarrow 4e^- + O_2 + 2H^+", "2H2O → 4e- + O2 + 2H+");
+  expect(verifiedFormula(first as any, second as any).formula?.status).toBe("uncertain");
+});
+
+it("retries a length-capped region once with a terse instruction", async () => {
+  const prompts: string[] = [];
+  const service = new PdfVisualService(
+    new ConfigService({ VISION_CONCURRENCY: 1 }),
+    {
+      complete: async (prompt: string) => {
+        prompts.push(prompt);
+        if (prompts.length === 1)
+          throw new ModelOutputError("回答达到输出长度上限，请缩小问题范围或分次提问", "length");
+        return '{"blocks":[{"type":"figure","text":"流程图：术前→放疗"}]}';
+      },
+    } as any,
+    {} as any,
+  ) as any;
+  await expect(
+    service.vision(Buffer.from("image"), { context: "" }, 26, 1, {
+      userId: 1,
+      documentId: 45,
+      versionId: 44,
+    }),
+  ).resolves.toEqual([{ type: "figure", text: "流程图：术前→放疗" }]);
+  expect(prompts).toHaveLength(2);
+  expect(prompts[0]).not.toContain("超过长度上限");
+  expect(prompts[1]).toContain("超过长度上限");
+});
+
+it("does not retry forever when the terse retry is also length-capped", async () => {
+  let calls = 0;
+  const service = new PdfVisualService(
+    new ConfigService({ VISION_CONCURRENCY: 1 }),
+    {
+      complete: async () => {
+        calls++;
+        throw new ModelOutputError("回答达到输出长度上限", "length");
+      },
+    } as any,
+    {} as any,
+  ) as any;
+  await expect(
+    service.vision(Buffer.from("image"), { context: "" }, 26, 1, {
+      userId: 1,
+      documentId: 45,
+      versionId: 44,
+    }),
+  ).rejects.toThrow("输出长度上限");
+  expect(calls).toBe(2);
+});
 
 it("accepts complete Markdown table lines and structured cells without another vision read", () => {
   const lines = ["| Item | Quantity |", "| --- | --- |", "| A | 1 |"];

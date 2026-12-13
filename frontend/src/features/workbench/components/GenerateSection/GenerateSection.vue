@@ -12,7 +12,6 @@
     </div>
     <el-button
       class="generate-btn"
-      type="primary"
       :disabled="disabled"
       :loading="loading"
       @click="$emit('generate')"

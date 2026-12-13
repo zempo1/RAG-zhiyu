@@ -1,6 +1,6 @@
 import { ApiError } from "../../../common/api-error";
 import type { Row } from "../../../persistence/store";
-import { QuizQuestion, QuizValidationError } from "../quiz-data";
+import { QuizQuestion, QuizValidationError, documentStructureQuestionReason } from "../quiz-data";
 
 function normalized(text: string) {
   // Preserve decimals, dates and operators that can change the answer.
@@ -70,7 +70,13 @@ export class QuizHistory {
   examples(chunks: Row[]) {
     const texts = chunks.map(({ text }) => normalized(String(text || "")));
     return this.entries
-      .filter(({ quote }) => quote.length >= 6 && texts.some((value) => value.includes(quote)))
+      .filter(
+        ({ quote, question }) =>
+          quote.length >= 6 &&
+          // 旧题里可能留有页码/标题类结构题，不能再当作示例传给模型。
+          !documentStructureQuestionReason(question.stem) &&
+          texts.some((value) => value.includes(quote)),
+      )
       .slice(0, 5)
       .map(({ question }) => question.stem.slice(0, 120));
   }

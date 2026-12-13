@@ -1,7 +1,12 @@
 import request from "../utils/request";
 
 export type ModelRole = "chat" | "agent" | "vision" | "queryPlan" | "embedding" | "rerank";
-export type ModelProvider = "local" | "dashscope" | "siliconflow" | "openai-compatible";
+export type ModelProvider =
+  | "local"
+  | "dashscope"
+  | "siliconflow"
+  | "openai-compatible"
+  | "zhipu";
 export interface ModelSetting {
   role: ModelRole;
   provider: ModelProvider;

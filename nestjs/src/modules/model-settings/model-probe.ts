@@ -1,5 +1,9 @@
 import { ApiError } from "../../common/api-error";
-import { isDashscopeDeepseekFlash, isDashscopeModelHost } from "./runtime/model-runtime";
+import {
+  isDashscopeDeepseekFlash,
+  isDashscopeModelHost,
+  supportsThinkingSwitch,
+} from "./runtime/model-runtime";
 import type { ModelBinding, ModelRole } from "./runtime/model-runtime";
 
 const PROVIDER_HOSTS = new Set([
@@ -7,6 +11,7 @@ const PROVIDER_HOSTS = new Set([
   "api.openai.com",
   "api.siliconflow.cn",
   "api.siliconflow.com",
+  "open.bigmodel.cn",
 ]);
 
 export function assertSystemModelUrl(baseUrl: string): void {
@@ -25,7 +30,7 @@ export function assertSystemModelUrl(baseUrl: string): void {
   } catch {
     // Use the same validation error for malformed and unsupported URLs.
   }
-  throw new ApiError(400, "全站模型须使用百炼、硅基流动、DeepSeek 或 OpenAI 的 HTTPS 接口地址");
+  throw new ApiError(400, "全站模型须使用百炼、硅基流动、DeepSeek、OpenAI 或智谱的 HTTPS 接口地址");
 }
 
 const TIMEOUT_MS = 20_000;
@@ -107,7 +112,7 @@ function completionRequest(
   const common = {
     model,
     max_tokens: 256,
-    ...(/^qwen/i.test(model) || isDashscopeDeepseekFlash(baseUrl, model)
+    ...(supportsThinkingSwitch(model) || isDashscopeDeepseekFlash(baseUrl, model)
       ? { enable_thinking: false }
       : {}),
   };

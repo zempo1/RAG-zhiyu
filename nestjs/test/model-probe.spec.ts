@@ -1,6 +1,9 @@
 import { jest } from "@jest/globals";
 import { assertSystemModelUrl, probeModel } from "../src/modules/model-settings/model-probe";
-import type { ModelBinding } from "../src/modules/model-settings/runtime/model-runtime";
+import {
+  supportsThinkingSwitch,
+  type ModelBinding,
+} from "../src/modules/model-settings/runtime/model-runtime";
 
 const siliconFlow: ModelBinding = {
   provider: "siliconflow",
@@ -17,6 +20,7 @@ test("only known public HTTPS model endpoints are accepted for system settings",
   expect(() =>
     assertSystemModelUrl("https://ws-demo.cn-beijing.maas.aliyuncs.com/v1"),
   ).not.toThrow();
+  expect(() => assertSystemModelUrl("https://open.bigmodel.cn/api/paas/v4")).not.toThrow();
   for (const address of [
     "http://api.siliconflow.cn/v1",
     "https://api.siliconflow.cn:4433/v1",
@@ -24,6 +28,10 @@ test("only known public HTTPS model endpoints are accepted for system settings",
     "https://ws-demo.cn-beijing.maas.aliyuncs.com.evil.test/v1",
     "https://api.siliconflow.cn@127.0.0.1/v1",
     "https://api.siliconflow.cn/v1?key=test",
+    "https://open.bigmodel.cn.evil.test/api/paas/v4",
+    "http://open.bigmodel.cn/api/paas/v4",
+    "https://open.bigmodel.cn:8443/api/paas/v4",
+    "https://open.bigmodel.cn/api/paas/v4?key=test",
   ]) {
     expect(() => assertSystemModelUrl(address)).toThrow();
   }
@@ -181,5 +189,33 @@ test("rerank probes send the correct request and use each provider's response en
   expect(JSON.parse(secondRequest?.body as string)).toMatchObject({
     input: { query: "Connection test", documents: ["This is a connection test."] },
     parameters: { top_n: 1, instruct: expect.any(String) },
+  });
+});
+
+test.each([
+  ["Qwen/Qwen3.5-4B", true],
+  ["Qwen/Qwen3.6-27B", true],
+  ["Qwen/Qwen3.8-27B", true],
+  ["qwen3.8-max-0902", true],
+  ["Qwen/Qwen3-VL-8B-Instruct", false],
+  ["Qwen/Qwen3-Omni-30B-A3B-Instruct", false],
+  ["Qwen/Qwen3-8B", true],
+  ["qwen-plus", true],
+  ["glm-4.6v-flash", false],
+])("supportsThinkingSwitch(%s) === %s", (model, expected) => {
+  expect(supportsThinkingSwitch(model)).toBe(expected);
+});
+
+test("vision probes never send the thinking switch to Qwen3-VL routes", async () => {
+  const fetchMock = jest
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async () => Response.json({ choices: [{ message: { content: "blue" } }] }));
+  await probeModel("vision", { ...siliconFlow, model: "Qwen/Qwen3-VL-8B-Instruct" });
+  expect(JSON.parse(fetchMock.mock.calls[0]![1]?.body as string)).not.toHaveProperty(
+    "enable_thinking",
+  );
+  await probeModel("vision", { ...siliconFlow, model: "Qwen/Qwen3.5-4B" });
+  expect(JSON.parse(fetchMock.mock.calls[1]![1]?.body as string)).toMatchObject({
+    enable_thinking: false,
   });
 });

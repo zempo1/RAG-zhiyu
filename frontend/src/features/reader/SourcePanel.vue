@@ -64,7 +64,7 @@
     <div v-if="isMarkdown && preview?.text" class="reader-markdown">
       <pre>{{ preview.text }}</pre>
     </div>
-    <details
+    <!-- <details
       v-if="target.citation"
       class="reader-evidence"
       @toggle="evidenceExpanded = ($event.target as HTMLDetailsElement).open"
@@ -93,7 +93,7 @@
         "
         :source="target.citation"
       />
-    </details>
+    </details> -->
   </section>
 </template>
 

@@ -5,7 +5,7 @@ import { ApiError } from "../../../common/api-error";
 
 export const MODEL_ROLES = ["chat", "agent", "vision", "queryPlan", "embedding", "rerank"] as const;
 export type ModelRole = (typeof MODEL_ROLES)[number];
-export type ModelProvider = "local" | "dashscope" | "siliconflow" | "openai-compatible";
+export type ModelProvider = "local" | "dashscope" | "siliconflow" | "openai-compatible" | "zhipu";
 export interface ModelBinding {
   provider: ModelProvider;
   baseUrl: string;
@@ -56,6 +56,11 @@ export function isDashscopeDeepseekFlash(baseUrl: string, model: string) {
     /^deepseek-v4\.1-flash(?:-1017)?$/i.test(model) &&
     isDashscopeModelHost(new URL(baseUrl).hostname)
   );
+}
+
+/** Qwen3-VL / Qwen3-Omni 等路由不接受 enable_thinking，发送即 400；其余 qwen 路由沿用原行为。 */
+export function supportsThinkingSwitch(model: string) {
+  return /^qwen/i.test(model) && !/vl|omni/i.test(model);
 }
 
 /** Each environment binding is resolved as a unit; secrets never inherit across a custom URL. */
