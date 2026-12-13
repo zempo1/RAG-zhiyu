@@ -122,3 +122,24 @@ push tag 触发 Actions 构建并挂 Release，服务器 `curl` 下载后调用�
 5. `npm ci` 会先删空 `node_modules`，而 `onnxruntime-node` 的 postinstall 需要外网下载二进制，导致安装中途失败且依赖被清空 → 改为 `npm ci --ignore-scripts`，并在安装前把旧依赖整体移走、失败时还原。
 
 第 5 条在实测中真实触发过一次：服务器 `node_modules` 被清空，靠服务进程内存中已加载的模块维持了约 10 分钟，随后用 `--ignore-scripts` 恢复并验证 `sharp` 可加载、API/Worker 可重启。脚本现已内置防护，不会再出现该状态。
+
+## 补充：服务器无法访问 GitHub（2026-12-13 实测）
+
+服务器出网正常（gitee、npm registry 均 200），但 **github.com 的 443 端口被阻断**（80 端口可通，返回 301）。实测结果：
+
+| 目标 | 结果 |
+|---|---|
+| `github.com:443` | 超时 |
+| `github.com:80` | 301 |
+| `ssh.github.com:443` | 超时 |
+| `ghproxy.net` / `hub.gitmirror.com` / `kkgithub.com` | 超时 |
+| `ghfast.top` | 200（但代理拉取仍超时） |
+| `gitee.com` / `registry.npmjs.org` | 200 |
+
+因此原设计中"服务器自己 `git fetch`"在本地环境不可用。改为：
+
+1. 本地按服务器当前 HEAD 生成增量提交包（`git bundle create HEAD --not <server-head>`），通常十几 KB，随产物一起上传。
+2. 服务器先尝试 `git fetch origin`（25 秒超时），失败则 `git bundle unbundle` 导入提交包，再 `checkout` 到目标 commit。
+3. 本地记录 `.tmp/deploy-state.json`，服务器 HEAD 探测失败时仍能生成增量包，避免每次退化成 32 MB 全量包。
+
+另：短时间内多次 SSH 连接会触发服务器 sshd 限流（表现为 `Connection closed` 或 `Connection timed out`）。因此把「传脚本 + 传产物 + 传提交包 + 执行」合并为**一条 SSH 连接**：本地打成传输包，`ssh ... "tar -xzf - && bash remote.sh"` 一次完成，同时也把用户的密码输入次数从 3 次降到 1 次。
