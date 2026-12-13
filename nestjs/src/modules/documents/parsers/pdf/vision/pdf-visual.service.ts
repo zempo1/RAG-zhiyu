@@ -60,6 +60,9 @@ function flightsFor(scope: ParseContext) {
 const sha256 = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 const reactionReadVersion = sha256("literal-species-v2:" + REACTION_PROMPT);
 const routingVersion = "ocr-repeated-columns-v2";
+/** 输出撞上长度上限后的第二次读取：要求更短，避免同样的提示词再次写飞。 */
+const TERSE_RETRY_PROMPT =
+  "\n上次输出超过长度上限被截断。这次只输出最关键的要点：整段不超过 300 字，表格最多 20 行，图解只写节点、连线方向与可辨认的数据，禁止重复描述同一条路径。";
 export interface VisualBlock {
   type: Exclude<ContentType, "native">;
   text: string;
@@ -193,7 +196,7 @@ export class PdfVisualService {
       validateManifest,
     );
     return new ParsedPageCache(
-      directory({ parser: "parsed-pages-v9-native-table-rows" }),
+      directory({ parser: "parsed-pages-v10-native-dedupe" }),
       assetPath,
       validateManifest,
       async (page) => {
@@ -212,7 +215,7 @@ export class PdfVisualService {
     return createHash("sha256")
       .update(
         JSON.stringify({
-          parser: "pdf-adaptive-v3-verified-formulas",
+          parser: "pdf-adaptive-v4-formula-escalation",
           prompt: [PDF_VISION_PROMPT, FORMULA_FIELDS, FORMULA_VERIFICATION_PROMPT],
           scale: 2,
           maxPixels: 8000000,
@@ -535,7 +538,7 @@ export class PdfVisualService {
       ? AbortSignal.any([scope.signal, deadline.signal])
       : deadline.signal;
     try {
-      const request = async (repair = false, field?: string) => {
+      const request = async (repair = false, field?: string, terse = false) => {
         signal.throwIfAborted();
         await scope.guard?.();
         scope.beforeRequest?.();
@@ -584,6 +587,7 @@ export class PdfVisualService {
                     (region.formula ? "\n该区域由版面模型识别为公式，请重点核对符号。" : "") +
                     (repair ? "\n上次输出格式校验失败" + (field ? "，失败字段为 " + field : "") +
                       "。请只返回 {\"blocks\":[...]}。每个文字、表格或图解块的 text 都必须是单个 JSON 字符串，表格用 Markdown 表格字符串。" : "") +
+                    (terse ? TERSE_RETRY_PROMPT : "") +
                     "\n当前输入：局部图片或图表，勿推测裁剪外的内容。\n附近原生文字（只作为上下文，不要重复输出）：\n" +
                     region.context,
               undefined,
@@ -721,8 +725,9 @@ export class PdfVisualService {
         return decode(raw);
       } catch (error) {
         signal.throwIfAborted();
-        // Repeating the same image/prompt cannot repair an exhausted output budget.
-        if (error instanceof ModelOutputError && error.reason === "length") throw error;
+        // 输出被长度上限截断时，换更短的指令再读一次；仍截断就抛出，避免无限重试。
+        if (error instanceof ModelOutputError && error.reason === "length" && !verification)
+          return decode(await request(false, undefined, true));
         if (!(error instanceof VisionOutputError || error instanceof ModelOutputError)) throw error;
         return decode(await request(true, error instanceof VisionOutputError ? error.field : undefined));
       }
@@ -907,7 +912,12 @@ export class PdfVisualService {
           async () => {
             await scope.stage?.("vision", page.pageNumber, document.numPages);
             let first = await this.vision(input, target, page.pageNumber, index, scope);
-            if ((target.formula || (target.imageObjectBox && first.length === 1 && describesEquation(first[0]))) &&
+            // 普通文字/图解块里出现了公式时，parseVisualBlocks 会把它降级成"无法辨认"的占位块。
+            // 这类区域同样值得走一次公式专用读取 + 独立核验，而不是直接丢弃。
+            const unverifiedFormulaOnly =
+              first.length === 1 && first[0].type === "formula" && !first[0].formula?.latex;
+            if ((target.formula || unverifiedFormulaOnly ||
+                 (target.imageObjectBox && first.length === 1 && describesEquation(first[0]))) &&
                 !first.some(b => b.type === "formula" && b.formula?.latex)) {
               const focus = { ...target, bbox: toPage(fallbackBox), context: "" };
               const pixels = await renderPdfRegion(document, page, focus, scope);
@@ -926,10 +936,19 @@ export class PdfVisualService {
               // rectangle. A model bbox is useful only inside a composite figure.
               const standalone = first.length === 1 && (target.imageObjectBox || target.formula);
               const box = standalone ? fallbackBox : block.formulaBox ?? fallbackBox;
-              const focus = { ...target, bbox: toPage(box), context: "", scaleLimit: undefined };
+              // 核验必须看与首读完全相同的像素：模型给的 bbox 偶尔只框住公式的一部分，
+              // 用它再裁一次会把上下标/电荷切掉，导致两次读取必然不一致。
+              const focus = { ...target, bbox: toPage(fallbackBox), context: "", scaleLimit: undefined };
               const crop = await renderPdfRegion(document, page, focus, scope);
               const second = await this.vision(crop, focus, page.pageNumber, index, scope, true);
               let checked = verifiedFormula(block, second.length === 1 ? second[0] : undefined);
+              // 核验这次没给出可用公式（空结果或 clear=false）时再独立读一次：
+              // 模型偶发"看不清"不该直接判死，两次都读不出来才判无法可靠辨认。
+              const usable = second.length === 1 && !!second[0].formula?.latex;
+              if (!usable && !!block.formula?.latex && checked.formula?.status !== "verified") {
+                const again = await this.vision(crop, focus, page.pageNumber, index, scope, true);
+                if (again.length === 1) checked = verifiedFormula(block, again[0]);
+              }
               if (standalone && checked.formula?.status === "uncertain") {
                 const a = await this.vision(crop, focus, page.pageNumber, index, scope, "reaction");
                 if (a) {
@@ -1020,6 +1039,8 @@ export class PdfVisualService {
         join(path, stem + ".json"),
         JSON.stringify({
           geometryVersion: 1,
+          // 解析管线版本：改公式核验逻辑时递增，既让旧缓存失效，也便于确认线上跑的是哪一版。
+          visionPipeline: 2,
           reactionReadVersion,
           formulaGeometryVersion: 4,
           blocks,

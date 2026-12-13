@@ -242,3 +242,17 @@ test("imports a legacy key only on explicit action and stops injecting it into a
   await expect.poll(() => page.evaluate(() => localStorage.getItem("user_api_key"))).toBeNull();
   expect(state.hasLeakedHeader()).toBe(false);
 });
+
+test("vision settings offer Zhipu and fill its base URL", async ({ page }) => {
+  const state = await fixture(page);
+  await page.getByRole("button", { name: "账户设置" }).click();
+  await page.getByRole("menuitem", { name: "模型设置" }).click();
+  const dialog = page.getByRole("dialog", { name: "模型设置", exact: true });
+  await dialog.getByRole("tab", { name: "图片理解", exact: true }).click();
+  await dialog.getByLabel("接口协议", { exact: true }).press("ArrowDown");
+  await page.getByRole("option", { name: "智谱 BigModel", exact: true }).click();
+  await expect(dialog.getByLabel("API 地址", { exact: true })).toHaveValue(
+    "https://open.bigmodel.cn/api/paas/v4",
+  );
+  expect(state.writes).toHaveLength(0);
+});

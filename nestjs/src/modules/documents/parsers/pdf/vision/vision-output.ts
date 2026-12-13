@@ -62,20 +62,24 @@ const notation = (s: string) =>
     .replace(/^\$\$?|\$\$?$/g, "")
     .replace(/\\(?:left|right)(?=[()[\]{}|])/g, "")
     .replace(/\\(?:,|;|!|quad\b|qquad\b)/g, "")
-    .replace(/\\mathrm\{([A-Za-z0-9]+)\}/g, "$1")
+    .replace(/\\(?:mathrm|text)\{([^{}]*)\}/g, "$1")
     .replace(/([_^])\{([A-Za-z0-9+-])\}/g, "$1$2")
     .replace(/\s+/g, "");
 
 export function verifiedFormula(first: VisualBlock, second?: VisualBlock): VisualBlock {
   const a = first.formula,
     b = second?.formula;
+  // LaTeX 才是最终渲染的产物，两次独立读取必须逐字符一致。
+  // transcription 只是人读的辅助文本，措辞差异（"箭头" vs "→"、"加" vs "+"）
+  // 不应否决一个 LaTeX 完全一致的公式。
   if (
     !a ||
     !b ||
     !a.latex ||
     !a.transcription ||
-    notation(a.latex) !== notation(b.latex) ||
-    notation(a.transcription) !== notation(b.transcription)
+    !b.latex ||
+    !b.transcription ||
+    notation(a.latex) !== notation(b.latex)
   )
     return uncertainFormula();
   return {
@@ -248,6 +252,7 @@ export function parseVisualBlocks(
 
 export function deduplicateVisualBlocks(parsed: VisualBlock[], native: string) {
   const normalize = (value: string) => value.normalize("NFKC").replace(/\s+/g, "");
+  const nativeText = normalize(native);
   const nativeLines = new Set(
     native
       .split(/[\r\n]+/)
@@ -259,19 +264,43 @@ export function deduplicateVisualBlocks(parsed: VisualBlock[], native: string) {
     if (block.type === "formula") return true;
     const text = normalize(block.text);
     if (!text || seen.has(text)) return false;
-    if (
-      block.type === "ocr" &&
-      (normalize(native) === text ||
+    if (block.type === "ocr") {
+      if (nativeText === text) return false;
+      if (
         block.text
           .split(/[\r\n]+/)
           .map(normalize)
           .filter(Boolean)
-          .every((line) => nativeLines.has(line)))
-    )
-      return false;
+          .every((line) => nativeLines.has(line))
+      )
+        return false;
+      // OCR 只应补充原生文字未覆盖的内容。换行、空格或个别错字不同，不代表这是新内容：
+      // 与原生文字高度重合的块（被裁剪截断的片段、模型把提示词和附近正文一起回显的块）
+      // 重复索引同一段正文，还会污染检索与引用。
+      if (
+        nativeText &&
+        (text.length < 12
+          ? nativeText.includes(text) || nativeOverlap(text, nativeText) >= 0.7
+          : nativeOverlap(text, nativeText) >= 0.8)
+      )
+        return false;
+    }
     seen.add(text);
     return true;
   });
+}
+function bigrams(text: string) {
+  const chars = Array.from(text);
+  return new Set(chars.slice(1).map((char, index) => chars[index] + char));
+}
+/** Fraction of the block's character bigrams that the page's native text already contains. */
+function nativeOverlap(text: string, nativeText: string) {
+  const block = bigrams(text);
+  if (!block.size) return 0;
+  const page = bigrams(nativeText);
+  let common = 0;
+  for (const gram of block) if (page.has(gram)) common++;
+  return common / block.size;
 }
 
 export function ocrCoverage(

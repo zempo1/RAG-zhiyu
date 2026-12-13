@@ -44,28 +44,22 @@
 
   .generate-btn {
     width: 100%;
-    background: var(--primary-gradient);
-    border: none;
-    border-radius: 8px;
+    background: light-dark(#eae2f7, #262031);
+    border: 1px solid light-dark(#c8bbdf, #4c3b69);
+    border-radius: 9px;
+    color: light-dark(#51408a, #d7c8ff);
     font-size: 0.84rem;
     font-weight: 500;
-    transition:
-      opacity 0.2s,
-      transform 0.1s;
 
     &:hover:not(:disabled) {
-      opacity: 0.9;
-      transform: translateY(-1px);
-    }
-
-    &:active:not(:disabled) {
-      transform: translateY(0);
+      background: light-dark(#f2ebfb, #2d2638);
+      border-color: light-dark(#c8bbdf, #776099);
+      color: light-dark(#51408a, #d7c8ff);
     }
 
     &:disabled {
       opacity: 0.4;
       cursor: not-allowed;
-      background: var(--primary-gradient);
     }
   }
 }
