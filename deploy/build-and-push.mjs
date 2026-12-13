@@ -23,6 +23,7 @@ const deployDir = process.env.DEPLOY_DIR || '/opt/AI-RAG';
 
 const REMOTE_SCRIPT = '/tmp/ai-rag-remote.sh';
 const REMOTE_ARTIFACT = '/tmp/ai-rag-artifact.tar.gz';
+const REMOTE_BUNDLE = '/tmp/ai-rag-repo.bundle';
 
 const say = (m) => console.log(`\n▸ ${m}`);
 const fail = (m) => {
@@ -49,6 +50,23 @@ function capture(cmd, argv, cwd = ROOT) {
   if (res.error) fail(`${cmd} 无法执行: ${res.error.message}`);
   if (res.status !== 0) fail(`${cmd} ${argv.join(' ')} 失败（退出码 ${res.status}）`);
   const out = fs.readFileSync(tmp, 'utf8').trim();
+  fs.rmSync(tmp, { force: true });
+  return out;
+}
+
+// 只关心退出码的探测命令（例如判断 commit 是否为祖先）
+function succeeds(cmd, argv, cwd = ROOT) {
+  const res = spawnSync(cmd, argv, { stdio: 'ignore', cwd, env: process.env });
+  return !res.error && res.status === 0;
+}
+
+// 读输出但不因失败退出（用于探测服务器 HEAD 这类可缺省的信息）
+function tryCapture(cmd, argv, cwd = ROOT) {
+  const tmp = path.join(os.tmpdir(), `ai-rag-try-${Date.now()}-${Math.random().toString(16).slice(2)}.out`);
+  const fd = fs.openSync(tmp, 'w');
+  const res = spawnSync(cmd, argv, { stdio: ['ignore', fd, 'ignore'], cwd, env: process.env });
+  fs.closeSync(fd);
+  const out = res.error || res.status !== 0 ? '' : fs.readFileSync(tmp, 'utf8').trim();
   fs.rmSync(tmp, { force: true });
   return out;
 }
@@ -175,14 +193,32 @@ const sizeMb = (fs.statSync(artifact).size / 1024 / 1024).toFixed(1);
 console.log(`  产物: ${artifact} (${sizeMb} MB)`);
 fs.rmSync(staging, { recursive: true, force: true });
 
+// ---------- 3.5 提交包（服务器访问 GitHub 不稳定时的兜底） ----------
+say('3/6 生成提交包');
+const serverHead = tryCapture('ssh', [target, `git -C ${deployDir} rev-parse HEAD`]);
+const bundle = path.join(os.tmpdir(), `ai-rag-repo-${Date.now()}.bundle`);
+// 注意顺序：必须是 `HEAD --not <sha>`；写成 `--not <sha> HEAD` 会把 HEAD 也排除掉，
+// git 会报 "Refusing to create empty bundle"。
+const bundleArgs = ['bundle', 'create', bundle, 'HEAD'];
+if (serverHead && succeeds('git', ['merge-base', '--is-ancestor', serverHead, commit])) {
+  bundleArgs.push('--not', serverHead);
+  console.log(`  增量包：基于服务器当前 ${serverHead.slice(0, 8)}`);
+} else {
+  console.log('  全量包（服务器缺少共同祖先或无法读取其 HEAD）');
+}
+run('git', bundleArgs);
+console.log(`  提交包: ${(fs.statSync(bundle).size / 1024).toFixed(1)} KB`);
+
 // ---------- 4. 上传 ----------
 say(`4/6 上传到 ${target}`);
 run('scp', [path.join(ROOT, 'deploy', 'remote.sh'), `${target}:${REMOTE_SCRIPT}`]);
 run('scp', [artifact, `${target}:${REMOTE_ARTIFACT}`]);
+run('scp', [bundle, `${target}:${REMOTE_BUNDLE}`]);
 fs.rmSync(artifact, { force: true });
+fs.rmSync(bundle, { force: true });
 
 // ---------- 5. 远程执行 ----------
 say('5/6 远程部署（服务器只解包，不编译）');
-run('ssh', [target, `bash ${REMOTE_SCRIPT} ${REMOTE_ARTIFACT}`]);
+run('ssh', [target, `bash ${REMOTE_SCRIPT} ${REMOTE_ARTIFACT} ${REMOTE_BUNDLE}`]);
 
 say(`6/6 完成: ${commit.slice(0, 8)} ${subject}`);

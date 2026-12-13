@@ -64,6 +64,7 @@ fi
 
 # ---------- 部署模式 ----------
 ARTIFACT=${1:-}
+BUNDLE=${2:-}
 [ -n "$ARTIFACT" ] || die "用法: remote.sh <artifact.tar.gz> | --rollback"
 [ -f "$ARTIFACT" ] || die "产物不存在: $ARTIFACT"
 
@@ -99,8 +100,17 @@ LOCKHASH=$(node -e "process.stdout.write(String(require('$INCOMING/manifest.json
 say "4/9 校验代码版本"
 HEAD=$(git -C "$REPO" rev-parse HEAD 2>/dev/null) || die "无法读取仓库 HEAD"
 if [ "$HEAD" != "$COMMIT" ]; then
-  say "    服务器 HEAD=$HEAD，产物=$COMMIT，切换代码"
-  git -C "$REPO" fetch origin --quiet || die "git fetch 失败，无法切换到产物版本"
+  say "    服务器 HEAD=${HEAD:0:8}，产物=${COMMIT:0:8}，切换代码"
+  # 国内网络常无法访问 github.com:443，本地会把新提交打成 bundle 一起传过来。
+  if ! timeout 25 git -C "$REPO" fetch origin --quiet; then
+    if [ -n "$BUNDLE" ] && [ -f "$BUNDLE" ]; then
+      say "    无法访问 origin，改用随产物传输的提交包"
+      git -C "$REPO" bundle unbundle "$BUNDLE" >/dev/null || die "提交包导入失败"
+    else
+      die "git fetch 失败，且未提供提交包"
+    fi
+  fi
+  git -C "$REPO" cat-file -e "$COMMIT^{commit}" 2>/dev/null || die "本地仓库缺少提交 $COMMIT"
   git -C "$REPO" checkout --quiet --detach "$COMMIT" 2>/dev/null || die "git checkout $COMMIT 失败"
   [ "$(git -C "$REPO" rev-parse HEAD)" = "$COMMIT" ] || die "切换后 HEAD 仍不一致"
   say "    已切到 $COMMIT（detached HEAD）"
