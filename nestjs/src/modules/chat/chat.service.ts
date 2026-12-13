@@ -3,6 +3,7 @@ import { Injectable, Inject } from "@nestjs/common";
 import { AgentService } from "../agent/agent.service";
 import { LlmService } from "../llm/llm.service";
 import { Citation, normalizeCitations, NO_CONTEXT_ANSWER } from "../rag/citations/citations";
+import { TEXT_EVIDENCE_RULE } from "../rag/answer-rules";
 export type AnswerEvent =
   | { type: "sources"; sources: Citation[] }
   | { type: "message"; text: string }
@@ -23,10 +24,7 @@ export class ChatService {
     return { ...(await this.rag.prepare(question, userId, kbId, options)), userId };
   }
   private prompt(context: any) {
-    return (
-      context.prompt +
-      "\n图片识别结果与模型图解均为文字证据；未提供原图，不声称核对过原图。无法辨认的数字或关系明确说明证据不足，不猜测。"
-    );
+    return context.prompt + "\n" + TEXT_EVIDENCE_RULE;
   }
   private metadata(context: any) {
     return context.diagnostics

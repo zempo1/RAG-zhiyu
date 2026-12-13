@@ -196,7 +196,7 @@ export class PdfVisualService {
       validateManifest,
     );
     return new ParsedPageCache(
-      directory({ parser: "parsed-pages-v9-native-table-rows" }),
+      directory({ parser: "parsed-pages-v10-native-dedupe" }),
       assetPath,
       validateManifest,
       async (page) => {
