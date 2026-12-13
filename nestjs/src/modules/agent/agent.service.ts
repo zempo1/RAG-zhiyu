@@ -12,6 +12,7 @@ import { Row, Store, now } from "../../persistence/store";
 import { loadQuizEvidence, overviewCovered } from "./evidence/agent-evidence";
 import { Command, MemorySaver } from "@langchain/langgraph";
 import { normalizeCitations, NO_CONTEXT_ANSWER } from "../rag/citations/citations";
+import { TEXT_EVIDENCE_RULE } from "../rag/answer-rules";
 import { AgentBudget, AgentLimitError } from "./graph/agent-budget";
 import { AgentOptions, AgentSnapshot, PublicStep } from "./agent.types";
 import { verifiedSummaryResult } from "./evidence/agent-summary-result";
@@ -960,7 +961,9 @@ export class AgentService {
     const instruction =
       s.plan?.intent === "general"
         ? "回答通用问题，不声称读过用户文档，不编造文档引用。"
-        : "请仅依据原文回答并标注引用编号；证据不足时明确说明。未检索或未读到不等于原文不存在，不能因为当前证据仅含某页或一个截断片段，就声称用户仅提供该页、整份文档缺失其他信息。图片识别与模型图解均为文字证据，未提供原图，不声称核对原图，模糊数字或关系不猜测。解释过程或反应时，若有直接相关的已核对公式，在对应步骤用数学环境列出原式并引用；仅对标为不确定的部分作说明。";
+        : "请仅依据原文回答并标注引用编号；证据不足时明确说明。未检索或未读到不等于原文不存在，不能因为当前证据仅含某页或一个截断片段，就声称用户仅提供该页、整份文档缺失其他信息。" +
+            TEXT_EVIDENCE_RULE +
+            "解释过程或反应时，若有直接相关的已核对公式，在对应步骤用数学环境列出原式并引用；仅对标为不确定的部分作说明。";
     const partialInstruction =
       s.status === "partial" && s.plan?.intent === "search"
         ? "\n覆盖检查未确认完整性。仅回答原文明确支持的部分，逐项附引用。指出无法确认的具体步骤或要点。如果原文完全不支持问题，明确说明，勿猜测。" +

@@ -66,6 +66,26 @@
     background: color-mix(in srgb, var(--review-tint) 90%, var(--review-action));
   }
 
+  // 与工作台其余生成按钮、“管理文档”按钮保持同一套样式。
+  .review-variant {
+    min-height: 38px;
+    padding: 0 14px;
+    background: light-dark(#eae2f7, #262031);
+    border-color: light-dark(#c8bbdf, #4c3b69);
+    border-radius: 9px;
+    color: light-dark(#51408a, #d7c8ff);
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+
+  .review-variant:hover:not(:disabled) {
+    background: light-dark(#f2ebfb, #2d2638);
+    border-color: light-dark(#c8bbdf, #776099);
+  }
+
   .review-error {
     color: var(--review-error);
     overflow-wrap: anywhere;

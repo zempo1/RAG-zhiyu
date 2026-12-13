@@ -7,8 +7,12 @@
   font-size: 13px;
 }
 .quiz-workspace button {
-  font: inherit;
   cursor: pointer;
+}
+// 生成按钮复用工作台的共享样式，不能被这里的 font: inherit 改成页面正文字体，
+// 否则会和思维导图、学习卡片按钮的中文字体（回退字体）不一致。
+.quiz-workspace button:not(.generate-btn) {
+  font: inherit;
 }
 .quiz-workspace button:disabled {
   cursor: default;
