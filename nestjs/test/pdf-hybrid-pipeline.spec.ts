@@ -366,6 +366,51 @@ describe("hybrid PDF recognition", () => {
       expect(vision).toBe(textOnly ? 0 : 1);
     },
   );
+  it("falls back to local OCR text when vision returns nothing for a rejected text crop", async () => {
+    const calls: boolean[] = [];
+    const f = setup(
+      async (_bytes?: Buffer, _signal?: AbortSignal, classify?: boolean) => {
+        calls.push(!!classify);
+        return classify
+          ? {
+              manifest: "ocr-v1",
+              textOnly: false,
+              classificationReason: "text_box_count",
+              blocks: [],
+            }
+          : {
+              manifest: "ocr-v1",
+              blocks: [
+                {
+                  text: "检查妇女的身体，应当由女性工作人员或者医师进行。",
+                  bbox: [0, 0, 1, 1],
+                  score: 0.99,
+                },
+              ],
+            };
+      },
+      async () => JSON.stringify({ blocks: [] }),
+    );
+    const blocks = await f.run({ ...region, recognition: "classify" });
+    expect(calls).toEqual([true, false]);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]).toMatchObject({
+      type: "ocr",
+      text: "检查妇女的身体，应当由女性工作人员或者医师进行。",
+    });
+  });
+  it("does not re-run OCR when vision returns blocks", async () => {
+    const calls: boolean[] = [];
+    const f = setup(
+      async (_bytes?: Buffer, _signal?: AbortSignal, classify?: boolean) => {
+        calls.push(!!classify);
+        return { manifest: "ocr-v1", textOnly: false, blocks: [] };
+      },
+      async () => JSON.stringify({ blocks: [{ type: "figure", text: "diagram" }] }),
+    );
+    await f.run({ ...region, recognition: "classify" });
+    expect(calls).toEqual([true]);
+  });
   it("uses vision for low-confidence OCR, but propagates service transport failures", async () => {
     let vision = 0;
     const f = setup(
