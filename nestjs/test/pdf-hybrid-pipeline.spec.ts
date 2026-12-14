@@ -411,6 +411,74 @@ describe("hybrid PDF recognition", () => {
     await f.run({ ...region, recognition: "classify" });
     expect(calls).toEqual([true]);
   });
+  it("does not fall back to OCR when the escalation came from a formula-like OCR block", async () => {
+    const calls: boolean[] = [];
+    const f = setup(
+      async (_bytes?: Buffer, _signal?: AbortSignal, classify?: boolean) => {
+        calls.push(!!classify);
+        return {
+          manifest: "ocr-v1",
+          blocks: [{ text: "H2 + O2 → H2O", bbox: [0, 0, 1, 1], score: 0.9 }],
+        };
+      },
+      async () => JSON.stringify({ blocks: [] }),
+    );
+    const blocks = await f.run({ ...region, recognition: "ocr" });
+    expect(calls).toEqual([false]);
+    expect(blocks).toHaveLength(0);
+  });
+  it("falls back when the vision model returns only empty-text blocks", async () => {
+    const f = setup(
+      async (_bytes?: Buffer, _signal?: AbortSignal, classify?: boolean) =>
+        classify
+          ? { manifest: "ocr-v1", textOnly: false, blocks: [] }
+          : {
+              manifest: "ocr-v1",
+              blocks: [{ text: "只有标签的图", bbox: [0, 0, 1, 1], score: 0.99 }],
+            },
+      async () => JSON.stringify({ blocks: [{ type: "figure", text: "   " }] }),
+    );
+    const blocks = await f.run({ ...region, recognition: "classify" });
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].text).toBe("只有标签的图");
+  });
+  it("keeps the region empty when the fallback OCR is below the coverage threshold", async () => {
+    const f = setup(
+      async (_bytes?: Buffer, _signal?: AbortSignal, classify?: boolean) =>
+        classify
+          ? { manifest: "ocr-v1", textOnly: false, blocks: [] }
+          : { manifest: "ocr-v1", blocks: [{ text: "blurry", bbox: [0, 0, 1, 1], score: 0.4 }] },
+      async () => JSON.stringify({ blocks: [] }),
+    );
+    const blocks = await f.run({ ...region, recognition: "classify" });
+    expect(blocks).toHaveLength(0);
+  });
+  it("caches a recovered region under the current routing version", async () => {
+    let calls = 0;
+    const f = setup(
+      async (_bytes?: Buffer, _signal?: AbortSignal, classify?: boolean) => {
+        calls++;
+        return classify
+          ? { manifest: "ocr-v1", textOnly: false, blocks: [] }
+          : { manifest: "ocr-v1", blocks: [{ text: "恢复的文字", bbox: [0, 0, 1, 1], score: 0.99 }] };
+      },
+      async () => JSON.stringify({ blocks: [] }),
+    );
+    const first = await f.run({ ...region, recognition: "classify" });
+    expect(first[0].text).toBe("恢复的文字");
+    const profileDir = join(dir, "1", "1", "1", profile);
+    const cached = JSON.parse(
+      await readFile(
+        join(profileDir, (await readdir(profileDir)).find((name) => name.endsWith(".json"))!),
+        "utf8",
+      ),
+    );
+    expect(cached.route).toBe("ocr_after_empty_vision");
+    expect(cached.routingVersion).toBe("ocr-single-line-v3");
+    const second = await f.run({ ...region, recognition: "classify" });
+    expect(second[0].text).toBe("恢复的文字");
+    expect(calls).toBe(2);
+  });
   it("uses vision for low-confidence OCR, but propagates service transport failures", async () => {
     let vision = 0;
     const f = setup(

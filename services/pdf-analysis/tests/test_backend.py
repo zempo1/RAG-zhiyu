@@ -235,3 +235,35 @@ def test_single_tall_box_is_not_prose():
     assert calls == ['detect']
     assert result['textOnly'] is False
     assert result['classificationReason'] == 'non_line_text_box'
+
+
+def test_zero_detected_boxes_still_escalates_to_vision():
+    class Pixels:
+        def __getitem__(self, key):
+            return self
+
+        def copy(self):
+            return self
+
+    sample = Image.new('RGB', (200, 200), 'white')
+    draw = ImageDraw.Draw(sample)
+    draw.rectangle((60, 60, 140, 140), fill='black')
+
+    backend = object.__new__(PaddleBackend)
+    calls = []
+    backend.np = SimpleNamespace(asarray=lambda _: Pixels())
+    backend.detect = SimpleNamespace(
+        predict=lambda image, batch_size: calls.append('detect') or [{'dt_polys': []}]
+    )
+    backend.sort_boxes = lambda boxes: boxes
+    backend.crop = lambda image, boxes: boxes
+    backend.recognize = SimpleNamespace(
+        predict=lambda crops, batch_size: calls.append('recognize') or []
+    )
+    buffer = io.BytesIO()
+    sample.save(buffer, format='PNG')
+
+    result = backend.infer('classify', buffer.getvalue())
+    assert calls == ['detect']
+    assert result['textOnly'] is False
+    assert result['classificationReason'] == 'text_box_count'
