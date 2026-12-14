@@ -20,9 +20,9 @@
 
 ## Review Focus
 
-- 单行**图表**裁剪（如仅含坐标轴标题的图）不应被误判为正文：依赖长宽比与 `uncovered_ink` 两道拒绝，见 Task 1 的竖长块测试与现有 `test_continuous_stroke...`。
+- 单行**图表**裁剪（如仅含坐标轴标题的图）不应被误判为正文：依赖长宽比与 `uncovered_ink` 两道拒绝，见 Task 1 的竖长块测试与现有 `test_detector_polygons_are_reused_and_unrecognized_lines_keep_expected_boxes`。
 - 裁剪块内检测到 0 行文字时仍应升级视觉，不得因放宽下限而变成空正文。
-- 视觉返回非空但全为空文本时不应触发回退（以 `parsed.length` 判定）。
+- 视觉返回的块若全为空文本，`parseVisualBlocks` 会丢弃它们，因此等同于“没有补充内容”，允许回退；回退结果同样受 `ocrCoverage` 的平均 0.85 门槛约束。
 - 回退 OCR 平均置信度低于 0.85 时应保持区域为空，不注入低质文本。
 - 旧缓存：`recognition=vision` 的区域仍会命中旧的 `[]` 视觉缓存，这是预期（那些是图形区域）；`recognition=classify` 的区域必须因版本号变化而重跑。
 

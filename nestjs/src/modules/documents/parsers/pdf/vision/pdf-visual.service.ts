@@ -1000,7 +1000,8 @@ export class PdfVisualService {
             : "formula_in_ocr";
           this.logger.log(JSON.stringify({ event: "pdf-region-escalated", ...trace, route, reason, textOnly, detectedBoxes, recognizedBoxes }));
           parsed = await vision(bytes, region);
-          if (!parsed.length) {
+          // 只有被判定为非正文的裁剪才回退：公式升级走视觉核验，OCR 文本可能把公式读错。
+          if (result.textOnly === false && !parsed.length) {
             // 视觉提示词要求“只补充原生文字未覆盖的内容”，纯文字裁剪可能返回空。
             // 保留本地 OCR 文本，避免整个区域从索引中消失。
             const fallback = ocrCoverage(
@@ -1010,11 +1011,16 @@ export class PdfVisualService {
             if (fallback.blocks.length) {
               parsed = fallback.blocks;
               route = "ocr_after_empty_vision";
-              reason = "vision_returned_empty";
-              this.logger.log(
-                JSON.stringify({ event: "pdf-region-vision-empty", ...trace, blocks: fallback.blocks.length }),
-              );
+              recognizedBoxes = fallback.blocks.length;
             }
+            this.logger.log(
+              JSON.stringify({
+                event: "pdf-region-vision-empty",
+                ...trace,
+                blocks: fallback.blocks.length,
+                recovered: fallback.blocks.length > 0,
+              }),
+            );
           }
         } else {
           reason = result.classificationReason ?? reason;
