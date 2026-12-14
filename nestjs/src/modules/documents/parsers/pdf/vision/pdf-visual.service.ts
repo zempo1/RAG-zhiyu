@@ -59,7 +59,7 @@ function flightsFor(scope: ParseContext) {
 }
 const sha256 = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 const reactionReadVersion = sha256("literal-species-v2:" + REACTION_PROMPT);
-const routingVersion = "ocr-repeated-columns-v2";
+const routingVersion = "ocr-single-line-v3";
 /** 输出撞上长度上限后的第二次读取：要求更短，避免同样的提示词再次写飞。 */
 const TERSE_RETRY_PROMPT =
   "\n上次输出超过长度上限被截断。这次只输出最关键的要点：整段不超过 300 字，表格最多 20 行，图解只写节点、连线方向与可辨认的数据，禁止重复描述同一条路径。";
@@ -1000,6 +1000,22 @@ export class PdfVisualService {
             : "formula_in_ocr";
           this.logger.log(JSON.stringify({ event: "pdf-region-escalated", ...trace, route, reason, textOnly, detectedBoxes, recognizedBoxes }));
           parsed = await vision(bytes, region);
+          if (!parsed.length) {
+            // 视觉提示词要求“只补充原生文字未覆盖的内容”，纯文字裁剪可能返回空。
+            // 保留本地 OCR 文本，避免整个区域从索引中消失。
+            const fallback = ocrCoverage(
+              await this.ocr(bytes, recognitionPath, manifest, scope, false),
+              region,
+            );
+            if (fallback.blocks.length) {
+              parsed = fallback.blocks;
+              route = "ocr_after_empty_vision";
+              reason = "vision_returned_empty";
+              this.logger.log(
+                JSON.stringify({ event: "pdf-region-vision-empty", ...trace, blocks: fallback.blocks.length }),
+              );
+            }
+          }
         } else {
           reason = result.classificationReason ?? reason;
           const coverage = ocrCoverage(result, region);
