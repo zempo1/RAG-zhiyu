@@ -163,3 +163,75 @@ def test_warmup_refuses_readiness_when_recognition_did_not_execute():
     backend.infer = lambda operation, image: {'regions': []} if operation == 'layout' else {'blocks': []}
     with pytest.raises(RuntimeError, match='recognition'):
         backend.warmup()
+
+
+def test_single_line_text_crop_is_prose_and_recognized():
+    class Pixels:
+        def __getitem__(self, key):
+            return self
+
+        def copy(self):
+            return self
+
+    sample = Image.new('RGB', (600, 120), 'white')
+    font = ImageFont.load_default(size=30)
+    draw = ImageDraw.Draw(sample)
+    origin = (24, 28)
+    draw.text(origin, 'Single line', font=font, fill='black')
+    x0, y0, x1, y1 = draw.textbbox(origin, 'Single line', font=font)
+    polygon = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+
+    backend = object.__new__(PaddleBackend)
+    calls = []
+    backend.np = SimpleNamespace(asarray=lambda _: Pixels())
+    backend.detect = SimpleNamespace(
+        predict=lambda image, batch_size: calls.append('detect') or [{'dt_polys': [polygon]}]
+    )
+    backend.sort_boxes = lambda boxes: boxes
+    backend.crop = lambda image, boxes: boxes
+    backend.recognize = SimpleNamespace(
+        predict=lambda crops, batch_size: calls.append('recognize')
+        or [{'rec_text': 'Single line', 'rec_score': 0.98}]
+    )
+    buffer = io.BytesIO()
+    sample.save(buffer, format='PNG')
+
+    result = backend.infer('classify', buffer.getvalue())
+    assert calls == ['detect', 'recognize']
+    assert result['textOnly'] is True
+    assert result['blocks'] == [
+        {'text': 'Single line', 'bbox': result['detectedBoxes'][0], 'score': 0.98},
+    ]
+
+
+def test_single_tall_box_is_not_prose():
+    class Pixels:
+        def __getitem__(self, key):
+            return self
+
+        def copy(self):
+            return self
+
+    sample = Image.new('RGB', (200, 400), 'white')
+    draw = ImageDraw.Draw(sample)
+    draw.rectangle((60, 40, 120, 360), fill='black')
+    polygon = [[60, 40], [120, 40], [120, 360], [60, 360]]
+
+    backend = object.__new__(PaddleBackend)
+    calls = []
+    backend.np = SimpleNamespace(asarray=lambda _: Pixels())
+    backend.detect = SimpleNamespace(
+        predict=lambda image, batch_size: calls.append('detect') or [{'dt_polys': [polygon]}]
+    )
+    backend.sort_boxes = lambda boxes: boxes
+    backend.crop = lambda image, boxes: boxes
+    backend.recognize = SimpleNamespace(
+        predict=lambda crops, batch_size: calls.append('recognize') or []
+    )
+    buffer = io.BytesIO()
+    sample.save(buffer, format='PNG')
+
+    result = backend.infer('classify', buffer.getvalue())
+    assert calls == ['detect']
+    assert result['textOnly'] is False
+    assert result['classificationReason'] == 'non_line_text_box'

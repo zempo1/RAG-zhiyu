@@ -57,7 +57,7 @@ def detection_box(polygon, width, height):
 
 def classify_text_region(rgb, boxes):
     """Distinguish aligned columns and graphics from ordinary prose."""
-    if not 2 <= len(boxes) <= 400:
+    if not 1 <= len(boxes) <= 400:
         return 'text_box_count'
     rgb = ImageOps.contain(rgb, (768, 768)) if max(rgb.size) > 768 else rgb
     width, height = rgb.size
