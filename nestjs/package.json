@@ -17,7 +17,6 @@
     "test:integration": "npm run build && node scripts/integration.cjs",
     "migration:run": "npm run build && typeorm migration:run -d dist/persistence/data-source.js",
     "test:embedding": "npm run build && node test/embedding-smoke.cjs",
-    "test:vision": "npm run build && node scripts/vision-smoke.cjs",
     "verify:originals": "node test/verify-originals.cjs",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

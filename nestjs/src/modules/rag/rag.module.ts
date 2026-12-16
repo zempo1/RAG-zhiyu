@@ -10,7 +10,6 @@ import { SummaryService } from "./summary.service";
 import { RetrievalRunsController } from "./retrieval-runs/retrieval-runs.controller";
 import { RetrievalRunsService } from "./retrieval-runs/retrieval-runs.service";
 import { RetrievalRunsRetention } from "./retrieval-runs/retrieval-runs-retention";
-import { PdfTableBackfillService } from "./citations/pdf-table-backfill.service";
 import { DocumentOriginalsService } from "../documents/originals/document-originals.service";
 
 @Module({
@@ -23,7 +22,6 @@ import { DocumentOriginalsService } from "../documents/originals/document-origin
     RetrievalService,
     QualityModelsService,
     SummaryService,
-    PdfTableBackfillService,
     DocumentOriginalsService,
   ],
   exports: [RagService, RetrievalService, SummaryService],
