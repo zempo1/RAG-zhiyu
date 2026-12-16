@@ -1,5 +1,4 @@
 import { validateConfig } from "../src/config/configuration";
-import { RecursiveChunker } from "../src/modules/documents/chunkers/recursive.chunker";
 import { InMemoryVectorStore } from "../src/modules/vector-store/in-memory-vector-store.service";
 import { RagService } from "../src/modules/rag/rag.service";
 import { ChatService } from "../src/modules/chat/chat.service";
@@ -15,19 +14,6 @@ describe("configuration", () => {
     expect(() =>
       validateConfig({ STORAGE_DRIVER: "memory", JWT_SECRET: "x".repeat(32), PORT: "0" }),
     ).toThrow("PORT");
-  });
-});
-
-describe("recursive chunking", () => {
-  it("preserves a short Markdown document", () => {
-    expect(new RecursiveChunker().split("# 标题\n\n中文内容")).toEqual(["# 标题\n\n中文内容"]);
-  });
-  it("bounds unbroken text with a 50 character overlap", () => {
-    const text = Array.from({ length: 950 }, (_, i) => String.fromCharCode(0x4e00 + i)).join("");
-    const chunks = new RecursiveChunker().split(text);
-    expect(chunks.map((x) => x.length)).toEqual([500, 500]);
-    expect(chunks[0].slice(-50)).toBe(chunks[1].slice(0, 50));
-    expect(chunks.join("")).toContain(text.slice(-450));
   });
 });
 

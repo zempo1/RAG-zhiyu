@@ -1,5 +1,6 @@
 import request from "../utils/request";
 import { requestTaskCancellation, type AgentProgress } from "../utils/agent-progress";
+import type { IndexProgress } from "../utils/index-progress";
 
 export interface KnowledgeBase {
   id: number;
@@ -30,10 +31,7 @@ export interface ProcessingTask {
     usageScope?: "pipeline";
   };
   agentProgress?: AgentProgress;
-  indexProgress?: Record<
-    "pages" | "regions" | "embedding" | "indexing",
-    { completed: number; total: number | null }
-  > & { previousRecognition?: { pages: number; regions: number } };
+  indexProgress?: IndexProgress;
   qaResult?: { retrievalRunId?: number };
   canDismiss?: boolean;
   waitingUntil?: string | null;

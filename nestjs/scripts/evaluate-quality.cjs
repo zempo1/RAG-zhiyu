@@ -37,7 +37,7 @@ async function main() {
   const { DocumentsService } = require("../dist/modules/documents/documents.service");
   const { IndexingService } = require("../dist/modules/documents/indexing/indexing.service");
   const { DocumentParser } = require("../dist/modules/documents/parsers/document.parser");
-  const { RecursiveChunker } = require("../dist/modules/documents/chunkers/recursive.chunker");
+  const { SourceUnitChunker } = require("../dist/modules/documents/chunkers/source-unit.chunker");
   const { EmbeddingsService } = require("../dist/modules/embeddings/embeddings.service");
   const { TokenizerService } = require("../dist/modules/embeddings/tokenizer.service");
   const {
@@ -73,7 +73,7 @@ async function main() {
   const indexer = new IndexingService(
     store,
     parser,
-    new RecursiveChunker(),
+    new SourceUnitChunker(),
     embeddings,
     vectors,
     tasks,

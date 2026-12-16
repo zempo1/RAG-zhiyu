@@ -10,12 +10,6 @@ import { KnowledgeBasesService } from "../../knowledge-bases/knowledge-bases.ser
 import { Store, Row } from "../../../persistence/store";
 import { ApiError } from "../../../common/api-error";
 import { Citation } from "../citations/citations";
-import { pdfReadingContext } from "../citations/pdf-reading-context";
-import { splitPdfCitation } from "../citations/pdf-citation-segments";
-import { structuralPdfCitations } from "../citations/pdf-structural-citations";
-import { joinTableSources, splitTableSource, tableRegions } from "../citations/pdf-table-evidence";
-import { focusedPdfSectionQuery, pdfSectionEvidence, pdfSectionQueryMayMatch } from "../citations/pdf-section-evidence";
-import { PdfTableBackfillService } from "../citations/pdf-table-backfill.service";
 import { sliceSourceLocation } from "../../documents/parsers/pdf/layout/source-anchors";
 import { LexicalIndex, searchLexical, fuse, Scored } from "./retrieval-algorithms";
 import { QualityModelsService } from "./quality-models.service";
@@ -28,6 +22,37 @@ import {
   OriginalEvidence,
 } from "./retrieval.types";
 
+function groupBySourceUnit<T extends Citation>(sources: T[]): T[] {
+  const output: T[] = [];
+  const byUnit = new Map<string, number>();
+  for (const source of sources) {
+    const unit = source.location?.sourceUnitId;
+    if (!unit) {
+      output.push(source);
+      continue;
+    }
+    const existing = byUnit.get(unit);
+    if (existing === undefined) {
+      byUnit.set(unit, output.length);
+      output.push(source);
+      continue;
+    }
+    const previous = output[existing];
+    const ids = [
+      ...new Set([...(previous.chunkIds || [previous.chunkId]), ...(source.chunkIds || [source.chunkId])]),
+    ].sort((a, b) => a - b);
+    const chosen = source.text.length > previous.text.length ? source : previous;
+    output[existing] = {
+      ...chosen,
+      number: 0,
+      chunkId: ids[0],
+      chunkIds: ids,
+      score: Math.max(previous.score, source.score),
+    };
+  }
+  return output;
+}
+
 @Injectable()
 export class RetrievalService {
   private readonly lexicalCache = new Map<number, LexicalIndex>();
@@ -39,7 +64,6 @@ export class RetrievalService {
     @Optional() private readonly tokenizer?: TokenizerService,
     @Optional() private readonly models?: QualityModelsService,
     @Optional() private readonly config?: ConfigService,
-    @Optional() private readonly tableBackfill?: PdfTableBackfillService,
   ) {}
 
   async createScope(
@@ -137,7 +161,6 @@ export class RetrievalService {
             .map((c) => ({
               id: c.id,
               text: c.retrievalMetadata?.embeddingText || c.text,
-              terms: c.retrievalMetadata?.terms,
             })),
         );
         this.lexicalCache.set(revisionId, index);
@@ -155,7 +178,6 @@ export class RetrievalService {
       const rows = session.chunks.filter(c => c.location?.page === page);
       return this.lexical(session, query, new Set(rows.map(c => c.id))).slice(0, 3);
     });
-    await this.tableBackfill?.ensure(session, hits.map(hit => hit.id), signal);
     await this.verify(session.scope, signal);
     return hits.map(hit => this.original(this.citation(session, session.byChunk.get(hit.id)!, hit.score)));
   }
@@ -265,19 +287,10 @@ export class RetrievalService {
     }
     await this.verify(session.scope, options.signal);
     const limit = Math.max(1, Math.min(20, options.limit ?? 8));
-    await this.tableBackfill?.ensure(
-      session,
-      candidates.slice(0, limit).map((c) => c.id),
-      options.signal,
-    );
     await this.verify(session.scope, options.signal);
     return {
       candidates,
-      evidence: this.expandPdfSections(
-        session,
-        this.expand(session, candidates.slice(0, limit), strategy !== "vector"),
-        query,
-      ),
+      evidence: this.expand(session, candidates.slice(0, limit), strategy !== "vector"),
       channels: { lexical, vector, fused, reranked: candidates },
       degraded,
     };
@@ -302,36 +315,8 @@ export class RetrievalService {
     };
   }
 
-  expandPdfSections(session: RetrievalSession, input: OriginalEvidence[], query: string) {
-    const key = (item: Citation) => `${item.documentId}:${item.indexRevisionId}:${item.location?.page}`;
-    const tried = new Set<string>();
-    const sections: OriginalEvidence[] = [];
-    for (const seed of input) {
-      if (!/\.pdf$/i.test(seed.filename) || !seed.location?.page ||
-          seed.location?.contentType !== "native" || seed.location.table || seed.sourceSegments ||
-          tried.has(key(seed))) continue;
-      // A child window may contain the heading but miss its leading ordinal.
-      if (!pdfSectionQueryMayMatch(seed.text, query)) continue;
-      const page = seed.location.page;
-      const nearby = session.chunks.filter(c =>
-        c.documentId === seed.documentId && c.indexRevisionId === seed.indexRevisionId &&
-        c.location?.page >= page && c.location?.page <= page + 5 && c.location?.contentType === "native",
-      ).map(c => this.citation(session, c, seed.score));
-      const section = pdfSectionEvidence(seed, nearby, query);
-      if (!section) continue;
-      tried.add(key(seed));
-      sections.push(this.original(section));
-      if (sections.length === 2) break;
-    }
-    return [
-      ...sections,
-      ...input.filter(item => !sections.some(section => item.documentId === section.documentId &&
-        item.indexRevisionId === section.indexRevisionId && !item.location?.table &&
-        (item.evidenceId === section.evidenceId ||
-          focusedPdfSectionQuery(query, section.sectionTitle!) && section.sourceSegments!.some(part =>
-          item.location?.page === part.location.page &&
-          part.location.start < item.location.end && part.location.end > item.location.start)))),
-    ];
+  expandPdfSections(_session: RetrievalSession, input: OriginalEvidence[], _query: string) {
+    return input;
   }
 
   original(source: Citation): OriginalEvidence {
@@ -464,85 +449,13 @@ export class RetrievalService {
     return this.expandTables(session, evidence);
   }
 
-  expandTables(session: RetrievalSession, input: Citation[]) {
-    const evidence = input.map((source) => {
-      const regions = (source.chunkIds || [source.chunkId]).flatMap(
-        (id) => session.tables?.get(id) || [],
-      );
-      return regions.length ? { ...source, tableRegions: regions } : source;
-    });
-    const linked = new Set(
-      evidence.flatMap((s) =>
-        tableRegions(s).map(
-          (r) => `${s.documentId}:${s.versionId}:${s.indexRevisionId}:${r.table.groupId}`,
-        ),
-      ),
+  expandTables(_session: RetrievalSession, input: Citation[]): OriginalEvidence[] {
+    return groupBySourceUnit(input).map((source) =>
+      this.original(source as OriginalEvidence),
     );
-    const tableEvidence: Citation[] = [];
-    if (linked.size)
-      for (const chunk of session.chunks) {
-        const source = this.citation(session, chunk, input[0]?.score || 0);
-        if (
-          !tableRegions(source).some((r) =>
-            linked.has(
-              `${source.documentId}:${source.versionId}:${source.indexRevisionId}:${r.table.groupId}`,
-            ),
-          )
-        )
-          continue;
-        tableEvidence.push(
-          ...splitTableSource(source).filter(
-            (s) =>
-              s.location?.table &&
-              linked.has(
-                `${s.documentId}:${s.versionId}:${s.indexRevisionId}:${s.location.table.groupId}`,
-              ),
-          ),
-        );
-      }
-    const overlapsNativeTable = (source: Citation) => {
-      const loc = source.location;
-      const box = loc?.regionImage?.bbox;
-      if (loc?.contentType !== "table" || !box) return false;
-      return tableEvidence.some((native) => {
-        const table = native.location?.table;
-        if (!table || native.documentId !== source.documentId ||
-            native.indexRevisionId !== source.indexRevisionId || native.location?.page !== loc.page) return false;
-        const b = table.bbox;
-        const overlap = Math.max(0, Math.min(b[2], box[2]) - Math.max(b[0], box[0])) *
-          Math.max(0, Math.min(b[3], box[3]) - Math.max(b[1], box[1]));
-        if (overlap < 0.8 * (box[2] - box[0]) * (box[3] - box[1])) return false;
-        const boxes = tableEvidence.flatMap((part) =>
-          part.documentId === native.documentId && part.indexRevisionId === native.indexRevisionId &&
-          part.location?.page === loc.page && part.location.table?.id === table.id
-            ? (part.location.anchors || []).filter((a) => a.kind === "native").flatMap((a) => a.rects)
-            : []);
-        return [table.columns, table.rows].every((edges, axis) => edges.slice(1).every((end, i) =>
-          boxes.some(r => {
-            const center = (r[axis] + r[axis + 2]) / 2;
-            return center >= edges[i] && center <= end;
-          })));
-      });
-    };
-    return [
-      ...new Map(
-        [...tableEvidence, ...evidence.filter((source) => !overlapsNativeTable(source))].map((source) => {
-          const original = this.original(source);
-          return [original.evidenceId, original] as const;
-        }),
-      ).values(),
-    ];
   }
 
   async resolveTableEvidence(session: RetrievalSession, input: Citation[], signal?: AbortSignal) {
-    await this.verify(session.scope, signal);
-    // Checkpoints retain evidence, while a newly opened Worker session has no
-    // request-local legacy table map. Rehydrate it before following continuations.
-    await this.tableBackfill?.ensure(
-      session,
-      input.flatMap((source) => source.chunkIds || [source.chunkId]),
-      signal,
-    );
     await this.verify(session.scope, signal);
     return this.expandTables(session, input);
   }
@@ -569,11 +482,6 @@ export class RetrievalService {
     const cursor = range.cursor || 0,
       limit = Math.max(1, Math.min(100, range.limit ?? 20));
     const selected = rows.slice(cursor, cursor + limit);
-    await this.tableBackfill?.ensure(
-      session,
-      selected.map((c) => c.id),
-      signal,
-    );
     await this.verify(session.scope, signal);
     const complete = cursor + selected.length >= rows.length;
     return {
@@ -585,17 +493,7 @@ export class RetrievalService {
   }
 
   context(sources: Citation[], options?: { readingOrder?: boolean }) {
-    if (options?.readingOrder && !sources.some((s) => s.sourceSegments)) {
-      const ordered = pdfReadingContext(sources);
-      if (ordered) return ordered;
-    }
-    const note =
-      sources.some((s) => s.sourceSegments) &&
-      sources.some((s) => s.location?.anchors?.some((a) => a.kind !== "native"))
-        ? "原生文字段落优先；识别补充与原生文字冲突时以原生文字为准。\n"
-        : "";
     return (
-      note +
       sources
         .map(
           (s) =>
@@ -614,13 +512,7 @@ export class RetrievalService {
   }
 
   citationEvidence(evidence: OriginalEvidence[]) {
-    const originals = new Set(evidence);
-    return structuralPdfCitations(joinTableSources(evidence.flatMap(splitTableSource))).flatMap(
-      (source) =>
-        (source.sourceSegments || source.location?.table ? [source] : splitPdfCitation(source)).map(
-          (part) => (originals.has(part) ? part : this.original(part)),
-        ),
-    );
+    return groupBySourceUnit(evidence);
   }
 
   async pack(evidence: OriginalEvidence[], budget: number, options?: { readingOrder?: boolean }) {
