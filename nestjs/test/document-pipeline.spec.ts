@@ -65,6 +65,71 @@ describe("asynchronous document lifecycle", () => {
     expect(task.indexProgress?.regions).toEqual({ completed: 0, total: 0 });
   });
 
+  it("persists Docling page progress and phase while the document is still parsing", async () => {
+    const accepted = await p.documents.ingest(Buffer.from("%PDF-1.4"), "progress.pdf", 1);
+    let release!: () => void;
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => (entered = resolve));
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const parser = {
+      parsePages: async function* (_bytes: Uint8Array, context: any) {
+        await context?.progress?.({
+          pages: 0,
+          totalPages: null,
+          regions: 0,
+          totalRegions: null,
+          doclingPhase: "waiting",
+        });
+        await context?.progress?.({
+          pages: 1,
+          totalPages: 3,
+          regions: 0,
+          totalRegions: 0,
+          doclingPhase: "parsing",
+        });
+        entered();
+        await gate;
+        await context?.progress?.({
+          pages: 3,
+          totalPages: 3,
+          regions: 0,
+          totalRegions: 0,
+          doclingPhase: "finishing",
+        });
+        yield { text: "PDF 正文", blocks: paragraphBlocks("PDF 正文", null) };
+      },
+    };
+    const indexing = new IndexingService(
+      p.store,
+      parser as any,
+      new SourceUnitChunker(),
+      p.embeddings as any,
+      p.vectors,
+      p.tasks,
+      p.config,
+    );
+    const running = indexing.process(accepted.taskId);
+    await started;
+    try {
+      const task = await p.tasks.get(accepted.taskId, 1);
+      expect(task.status).toBe("running");
+      expect(task.indexProgress).toMatchObject({
+        wholeDocument: true,
+        doclingPhase: "parsing",
+        pages: { completed: 1, total: 3 },
+      });
+    } finally {
+      release();
+      await running;
+    }
+    const task = await p.tasks.get(accepted.taskId, 1);
+    expect(task.status).toBe("completed");
+    expect(task.indexProgress).toMatchObject({
+      doclingPhase: "finishing",
+      pages: { completed: 3, total: 3 },
+    });
+  });
+
   it("preserves the published version after a failed replacement and only publishes the latest accepted replacement", async () => {
     const first = await upload();
     await p.indexing.process(first.taskId);

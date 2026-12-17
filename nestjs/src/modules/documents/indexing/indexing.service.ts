@@ -15,6 +15,7 @@ import { Store, Row, now } from "../../../persistence/store";
 import { ApiError, errorMessage } from "../../../common/api-error";
 import { retryTransientRequest } from "../../../common/transient-request";
 import { DocumentParser } from "../parsers/document.parser";
+import type { DoclingProgressStage } from "../parsers/docling.client";
 import { ParsedBlock, paragraphBlocks } from "../parsers/parsed-document";
 import type { ParseContext } from "../parsers/parse-context";
 import { SourceUnitChunker } from "../chunkers/source-unit.chunker";
@@ -38,6 +39,7 @@ type Count = { completed: number; total: number | null };
 type IndexProgress = Record<"pages" | "regions" | "embedding" | "indexing", Count> & {
   previousRecognition?: { pages: number; regions: number };
   wholeDocument?: boolean;
+  doclingPhase?: DoclingProgressStage;
 };
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
@@ -533,7 +535,17 @@ export class IndexingService {
       progress: (progress) => {
         counters.pages = { completed: progress.pages, total: progress.totalPages };
         counters.regions = { completed: progress.regions, total: progress.totalRegions };
-        return update(lastStage.stage, lastStage.completed, lastStage.total, true);
+        const nextPhase = progress.doclingPhase;
+        const phaseChanged = !!nextPhase && nextPhase !== counters.doclingPhase;
+        if (nextPhase) counters.doclingPhase = nextPhase;
+        const pagesComplete =
+          progress.totalPages !== null && progress.pages >= progress.totalPages;
+        return update(
+          lastStage.stage,
+          lastStage.completed,
+          lastStage.total,
+          phaseChanged || pagesComplete,
+        );
       },
     };
     const existing = await this.withExecution(task, token, async (tx, doc) => {
