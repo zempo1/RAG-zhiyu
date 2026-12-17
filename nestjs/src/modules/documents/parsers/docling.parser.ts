@@ -792,7 +792,9 @@ export class DoclingParser {
         range.fullDocument ? undefined : range.start,
         range.fullDocument ? undefined : range.end,
       );
+      let rangeReportedTotal: number | null = null;
       const onProgress = async (event: DoclingProgress) => {
+        if (event.totalPages !== null) rangeReportedTotal = event.totalPages;
         await reportCounts(tracker.update(event));
       };
       const { result, cacheHit } = await this.loadRange(
@@ -806,7 +808,10 @@ export class DoclingParser {
       );
       if (cacheHit) cacheHits++;
       if (!pageCount) pageCount = result.pages.length;
-      await reportCounts(tracker.finishRange(result.pages.length));
+      const requestedPages = range.fullDocument
+        ? (plan.totalPages ?? rangeReportedTotal ?? result.pages.length)
+        : range.end - range.start + 1;
+      await reportCounts(tracker.finishRange(requestedPages));
       const enrichments = this.visionFallback
         ? await this.visionFallback.enrich(result, { bytes, context, filename })
         : [];

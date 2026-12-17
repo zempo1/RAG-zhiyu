@@ -616,7 +616,7 @@ export class IndexingService {
         const batchHash = digest(JSON.stringify({ profile, segments }));
         for (const segment of segments) segment.indexContentHash = batchHash;
         checkPending();
-        if (parseDone && lastStage.stage !== "indexing")
+        if (!parseDone || lastStage.stage !== "indexing")
           await update("embedding", counters.embedding.completed, counters.embedding.total);
         const embeddingStarted = Date.now();
         if (!parseDone) metrics.startedWhileParsing++;
@@ -656,11 +656,11 @@ export class IndexingService {
         metrics.vectorWriteMs += Date.now() - writeStarted;
         firstVector ||= vectors[0];
         counters.indexing.completed += segments.length;
-        await update(
-          parseDone ? "indexing" : lastStage.stage,
-          parseDone ? counters.indexing.completed : lastStage.completed,
-          parseDone ? counters.indexing.total : lastStage.total,
-        );
+        if (parseDone)
+          await update("indexing", counters.indexing.completed, counters.indexing.total);
+        else if (lastStage.stage === "embedding")
+          await update("embedding", counters.embedding.completed, counters.embedding.total);
+        else await update(lastStage.stage, lastStage.completed, lastStage.total);
       })()
         .catch((error) => {
           failure ||= error;
