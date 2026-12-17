@@ -10,9 +10,12 @@ import json
 import os
 import tempfile
 import threading
+from queue import Queue
 from typing import Any
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from starlette.concurrency import run_in_threadpool
+from starlette.responses import StreamingResponse
 
 PARSER_VERSION = "docling-standard-v1"
 DEFAULT_OCR_LANG = "ch"
@@ -21,6 +24,65 @@ app = FastAPI(title="AI-RAG Docling Parser")
 _lock = threading.RLock()
 _converters: dict[str, Any] = {}
 _manifest_cache: str | None = None
+
+
+def _enum_value(value: Any) -> str | None:
+    value = getattr(value, "value", value)
+    return value if isinstance(value, str) else None
+
+
+def _nonnegative_int(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+class _ProgressState:
+    """Turn per-call Docling events into a small, monotonic UI progress snapshot."""
+
+    def __init__(self) -> None:
+        self.stage = "waiting"
+        self.completed_pages = 0
+        self.total_pages: int | None = None
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "type": "progress",
+            "stage": self.stage,
+            "completedPages": self.completed_pages,
+            "totalPages": self.total_pages,
+        }
+
+    def apply(self, event: Any) -> dict[str, Any] | None:
+        kind = _enum_value(getattr(event, "kind", None))
+        if kind == "document_started":
+            self.stage = "initializing"
+        elif kind == "phase_started":
+            phase = _enum_value(getattr(event, "phase", None))
+            stage = {
+                "initialize": "initializing",
+                "build": "parsing",
+                "assemble": "assembling",
+                "enrich": "enriching",
+            }.get(phase)
+            if stage is None:
+                return None
+            self.stage = stage
+        elif kind == "page_completed":
+            total = _nonnegative_int(getattr(event, "total_pages", None))
+            completed = _nonnegative_int(getattr(event, "completed_pages", None))
+            if total:
+                self.total_pages = total
+            if completed is not None:
+                upper = self.total_pages if self.total_pages is not None else completed
+                self.completed_pages = max(self.completed_pages, min(completed, upper))
+            if self.stage in ("waiting", "initializing"):
+                self.stage = "parsing"
+        elif kind == "enrichment_progress":
+            self.stage = "enriching"
+        elif kind == "document_completed":
+            self.stage = "finishing"
+        else:
+            return None
+        return self.snapshot()
 
 
 def _docling_version() -> str:
@@ -124,6 +186,62 @@ def health() -> dict[str, Any]:
     }
 
 
+async def _read_pdf(file: UploadFile) -> bytes:
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="只支持 PDF 文件")
+    data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="PDF 文件为空")
+    return data
+
+
+def _parse_pdf_bytes(
+    data: bytes,
+    *,
+    ocr: bool,
+    ocr_lang: str,
+    table_structure: bool,
+    formula_enrichment: bool,
+    picture_description: bool,
+    ocr_mode: str,
+    page_start: int | None = None,
+    page_end: int | None = None,
+    progress_callback: Any = None,
+    on_locked: Any = None,
+) -> dict[str, Any]:
+    suffix = ".pdf"
+    temporary = tempfile.NamedTemporaryFile(prefix="docling-parse-", suffix=suffix, delete=False)
+    temporary.write(data)
+    temporary.close()
+    try:
+        with _lock:
+            if on_locked is not None:
+                on_locked()
+            converter = _converter(
+                ocr, ocr_lang, table_structure, formula_enrichment, picture_description, ocr_mode
+            )
+            # Docling converter is shared across requests; serialize inference to
+            # avoid model state races on CPU-only deployments.
+            kwargs: dict[str, Any] = {}
+            if page_start and page_end:
+                kwargs["page_range"] = (page_start, page_end)
+            if progress_callback is not None:
+                kwargs["progress_callback"] = progress_callback
+            result = converter.convert(temporary.name, **kwargs)
+        document = result.document.export_to_dict()
+        return {
+            "manifest": _manifest(),
+            "parserVersion": PARSER_VERSION,
+            "pages": _pages(document),
+            "document": document,
+        }
+    finally:
+        try:
+            os.unlink(temporary.name)
+        except OSError:
+            pass
+
+
 @app.post("/v1/parse")
 async def parse_pdf(
     file: UploadFile = File(...),
@@ -136,39 +254,87 @@ async def parse_pdf(
     page_start: int | None = Form(None),
     page_end: int | None = Form(None),
 ) -> dict[str, Any]:
-    if not file.filename or not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="只支持 PDF 文件")
-    data = await file.read()
-    if not data:
-        raise HTTPException(status_code=400, detail="PDF 文件为空")
-    suffix = ".pdf"
-    temporary = tempfile.NamedTemporaryFile(prefix="docling-parse-", suffix=suffix, delete=False)
-    temporary.write(data)
-    temporary.close()
+    data = await _read_pdf(file)
     try:
-        with _lock:
-            converter = _converter(
-                ocr, ocr_lang, table_structure, formula_enrichment, picture_description, ocr_mode
+        return await run_in_threadpool(
+            lambda: _parse_pdf_bytes(
+                data,
+                ocr=ocr,
+                ocr_lang=ocr_lang,
+                table_structure=table_structure,
+                formula_enrichment=formula_enrichment,
+                picture_description=picture_description,
+                ocr_mode=ocr_mode,
+                page_start=page_start,
+                page_end=page_end,
             )
-            # Docling converter is shared across requests; serialize inference to
-            # avoid model state races on CPU-only deployments.
-            if page_start and page_end:
-                result = converter.convert(temporary.name, page_range=(page_start, page_end))
-            else:
-                result = converter.convert(temporary.name)
-        document = result.document.export_to_dict()
-        return {
-            "manifest": _manifest(),
-            "parserVersion": PARSER_VERSION,
-            "pages": _pages(document),
-            "document": document,
-        }
+        )
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Docling 解析失败: {exc}") from exc
-    finally:
+
+
+@app.post("/v1/parse/stream")
+async def parse_pdf_stream(
+    file: UploadFile = File(...),
+    ocr: bool = Form(True),
+    ocr_lang: str = Form(DEFAULT_OCR_LANG),
+    table_structure: bool = Form(True),
+    formula_enrichment: bool = Form(False),
+    picture_description: bool = Form(False),
+    ocr_mode: str = Form("full_page"),
+    page_start: int | None = Form(None),
+    page_end: int | None = Form(None),
+) -> StreamingResponse:
+    data = await _read_pdf(file)
+    events: Queue[dict[str, Any] | None] = Queue()
+
+    def work() -> None:
+        state = _ProgressState()
+        events.put(state.snapshot())
+
+        def on_locked() -> None:
+            state.stage = "initializing"
+            events.put(state.snapshot())
+
+        def on_event(event: Any) -> None:
+            snapshot = state.apply(event)
+            if snapshot is not None:
+                events.put(snapshot)
+
         try:
-            os.unlink(temporary.name)
-        except OSError:
-            pass
+            result = _parse_pdf_bytes(
+                data,
+                ocr=ocr,
+                ocr_lang=ocr_lang,
+                table_structure=table_structure,
+                formula_enrichment=formula_enrichment,
+                picture_description=picture_description,
+                ocr_mode=ocr_mode,
+                page_start=page_start,
+                page_end=page_end,
+                progress_callback=on_event,
+                on_locked=on_locked,
+            )
+            events.put({"type": "result", "result": result})
+        except HTTPException as exc:
+            events.put({"type": "error", "status": exc.status_code, "detail": str(exc.detail)})
+        except Exception as exc:
+            events.put({"type": "error", "status": 500, "detail": f"Docling 解析失败: {exc}"})
+        finally:
+            events.put(None)
+
+    def lines():
+        threading.Thread(target=work, name="docling-parse-stream", daemon=True).start()
+        while True:
+            item = events.get()
+            if item is None:
+                break
+            yield json.dumps(item, ensure_ascii=False, separators=(",", ":")) + "\n"
+
+    return StreamingResponse(
+        lines(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
