@@ -94,6 +94,33 @@ def _docling_version() -> str:
         return "missing"
 
 
+def _rss_mb() -> float:
+    try:
+        with open("/proc/self/status", encoding="utf-8") as handle:
+            for line in handle:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) / 1024
+    except OSError:
+        pass
+    return 0.0
+
+
+def _trim_memory() -> None:
+    """Return freed Python/glibc heap pages to the OS after a parse finishes."""
+    try:
+        import ctypes
+        import gc
+
+        gc.collect()
+        before = _rss_mb()
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+        after = _rss_mb()
+        if before - after >= 1:
+            print(f"[memory] rss {before:.0f}MB -> {after:.0f}MB", flush=True)
+    except Exception:
+        pass
+
+
 def _manifest() -> str:
     global _manifest_cache
     if _manifest_cache is None:
@@ -256,7 +283,7 @@ async def parse_pdf(
 ) -> dict[str, Any]:
     data = await _read_pdf(file)
     try:
-        return await run_in_threadpool(
+        result = await run_in_threadpool(
             lambda: _parse_pdf_bytes(
                 data,
                 ocr=ocr,
@@ -269,10 +296,13 @@ async def parse_pdf(
                 page_end=page_end,
             )
         )
+        return result
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Docling 解析失败: {exc}") from exc
+    finally:
+        _trim_memory()
 
 
 @app.post("/v1/parse/stream")
@@ -327,11 +357,14 @@ async def parse_pdf_stream(
 
     def lines():
         threading.Thread(target=work, name="docling-parse-stream", daemon=True).start()
-        while True:
-            item = events.get()
-            if item is None:
-                break
-            yield json.dumps(item, ensure_ascii=False, separators=(",", ":")) + "\n"
+        try:
+            while True:
+                item = events.get()
+                if item is None:
+                    break
+                yield json.dumps(item, ensure_ascii=False, separators=(",", ":")) + "\n"
+        finally:
+            _trim_memory()
 
     return StreamingResponse(
         lines(),

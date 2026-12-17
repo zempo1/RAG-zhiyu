@@ -8,6 +8,7 @@ services:
       HF_HUB_DISABLE_SYMLINKS: "1"
       HF_HUB_DISABLE_XET: "1"
       HF_ENDPOINT: "${HF_ENDPOINT:-https://hf-mirror.com}"
+      MALLOC_ARENA_MAX: "2"
     volumes: ["docling-cache:/models"]
     restart: unless-stopped
     healthcheck:
