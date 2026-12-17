@@ -42,8 +42,10 @@ export function isWholeDocumentParsing(progress?: IndexProgress | null): boolean
 export function doclingStatusLabel(progress?: IndexProgress | null): string {
   const phase = progress?.doclingPhase;
   const pages = progress?.pages;
-  if (pages?.total != null && (!phase || phase === "parsing")) {
-    return `Docling 解析中 · 已处理 ${pages.completed} / ${pages.total} 页`;
+  if (pages?.total != null) {
+    const prefix = !phase || phase === "parsing" ? "Docling 解析中" : DOCLING_PHASE_LABELS[phase];
+    const completed = Math.max(pages.completed, progress?.previousRecognition?.pages ?? 0);
+    return `${prefix} · 已处理 ${Math.min(completed, pages.total)} / ${pages.total} 页`;
   }
   if (phase) return DOCLING_PHASE_LABELS[phase];
   return "整份 PDF 解析中（Docling）";

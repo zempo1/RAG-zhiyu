@@ -49,6 +49,12 @@ describe("DoclingPageProgressTracker", () => {
     expect(tracker.finishRange(2)).toMatchObject({ pages: 4, totalPages: 4 });
   });
 
+  it("uses the requested page count for partially returned cached ranges", () => {
+    const tracker = new DoclingPageProgressTracker(5);
+    expect(tracker.finishRange(3)).toMatchObject({ pages: 3, totalPages: 5 });
+    expect(tracker.finishRange(2)).toMatchObject({ pages: 5, totalPages: 5 });
+  });
+
   it("never regresses and clamps out-of-order or over-large counts", () => {
     const tracker = new DoclingPageProgressTracker(4);
     expect(tracker.update(event("parsing", 2, 4)).pages).toBe(2);

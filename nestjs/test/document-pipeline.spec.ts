@@ -130,6 +130,63 @@ describe("asynchronous document lifecycle", () => {
     });
   });
 
+  it("shows embedding progress instead of Docling finishing while early batches run", async () => {
+    const accepted = await p.documents.ingest(Buffer.from("%PDF-1.4"), "large.pdf", 1);
+    const text = Array.from(
+      { length: 40 },
+      (_, index) => `第 ${index + 1} 段：${"文档内容".repeat(30)}`,
+    ).join("\n\n");
+    const blocks = paragraphBlocks(text, null);
+    expect(blocks.length).toBeGreaterThanOrEqual(32);
+    let release!: () => void;
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => (entered = resolve));
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const parser = {
+      parsePages: async function* (_bytes: Uint8Array, context: any) {
+        await context?.progress?.({
+          pages: 1,
+          totalPages: 1,
+          regions: 0,
+          totalRegions: 0,
+          doclingPhase: "finishing",
+        });
+        yield { text, blocks };
+      },
+    };
+    const indexing = new IndexingService(
+      p.store,
+      parser as any,
+      new SourceUnitChunker(),
+      p.embeddings as any,
+      p.vectors,
+      p.tasks,
+      p.config,
+    );
+    p.beforeEmbedding(async () => {
+      entered();
+      await gate;
+    });
+    const running = indexing.process(accepted.taskId);
+    await started;
+    try {
+      const task = await p.tasks.get(accepted.taskId, 1);
+      expect(task.status).toBe("running");
+      expect(task.stage).toBe("embedding");
+      expect(task.indexProgress).toMatchObject({
+        wholeDocument: true,
+        pages: { completed: 1, total: 1 },
+      });
+    } finally {
+      release();
+      await running;
+    }
+    const task = await p.tasks.get(accepted.taskId, 1);
+    expect(task.status).toBe("completed");
+    expect(task.indexProgress?.embedding).toEqual({ completed: 40, total: 40 });
+    expect(task.indexProgress?.indexing).toEqual({ completed: 40, total: 40 });
+  });
+
   it("preserves the published version after a failed replacement and only publishes the latest accepted replacement", async () => {
     const first = await upload();
     await p.indexing.process(first.taskId);

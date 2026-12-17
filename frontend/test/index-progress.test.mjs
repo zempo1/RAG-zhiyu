@@ -84,6 +84,16 @@ test("describes Docling phases without inventing page totals", () => {
     "正在加载 Docling 模型",
   );
   assert.equal(
+    progress.doclingStatusLabel(
+      baseProgress({
+        wholeDocument: true,
+        doclingPhase: "initializing",
+        pages: counts(0, 35),
+      }),
+    ),
+    "正在加载 Docling 模型 · 已处理 0 / 35 页",
+  );
+  assert.equal(
     progress.doclingStatusLabel(baseProgress({ wholeDocument: true, doclingPhase: "parsing" })),
     "Docling 正在解析页面",
   );
@@ -101,13 +111,13 @@ test("describes Docling phases without inventing page totals", () => {
     progress.doclingStatusLabel(
       baseProgress({ wholeDocument: true, doclingPhase: "assembling", pages: counts(35, 35) }),
     ),
-    "正在整理 Docling 解析结果",
+    "正在整理 Docling 解析结果 · 已处理 35 / 35 页",
   );
   assert.equal(
     progress.doclingStatusLabel(
       baseProgress({ wholeDocument: true, doclingPhase: "finishing", pages: counts(35, 35) }),
     ),
-    "正在完成 Docling 解析",
+    "正在完成 Docling 解析 · 已处理 35 / 35 页",
   );
 });
 
@@ -119,5 +129,19 @@ test("shows page counts for legacy progress and keeps the old fallback without a
   assert.equal(
     progress.doclingStatusLabel(baseProgress({ wholeDocument: true })),
     "整份 PDF 解析中（Docling）",
+  );
+});
+
+test("retry labels use the same preserved page count as the progress bar", () => {
+  assert.equal(
+    progress.doclingStatusLabel(
+      baseProgress({
+        wholeDocument: true,
+        doclingPhase: "parsing",
+        pages: counts(0, 35),
+        previousRecognition: { pages: 12, regions: 0 },
+      }),
+    ),
+    "Docling 解析中 · 已处理 12 / 35 页",
   );
 });

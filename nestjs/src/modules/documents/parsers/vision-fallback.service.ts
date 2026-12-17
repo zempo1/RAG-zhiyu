@@ -102,6 +102,24 @@ export class VisionFallbackService {
     };
 
     await check();
+    const reportProgress = async (completed: number) => {
+      try {
+        await context?.stage?.("vision", completed, candidates.length);
+      } catch (error) {
+        try {
+          await check();
+        } catch (guardError) {
+          throw guardError;
+        }
+        this.logger.warn(
+          JSON.stringify({
+            event: "vision-fallback-stage-failed",
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      }
+    };
+    await reportProgress(0);
     let pdf: VisionPageRenderer;
     try {
       pdf = await this.renderer.open(input.bytes, {
@@ -134,21 +152,7 @@ export class VisionFallbackService {
     let stopError: unknown;
     const reportStage = async () => {
       done++;
-      try {
-        await context?.stage?.("vision", done, candidates.length);
-      } catch (error) {
-        try {
-          await check();
-        } catch (guardError) {
-          throw guardError;
-        }
-        this.logger.warn(
-          JSON.stringify({
-            event: "vision-fallback-stage-failed",
-            error: error instanceof Error ? error.message : String(error),
-          }),
-        );
-      }
+      await reportProgress(done);
     };
     const cachePathFor = (image: Buffer, kind: string) => {
       const imageHash = createHash("sha256").update(image).digest("hex");

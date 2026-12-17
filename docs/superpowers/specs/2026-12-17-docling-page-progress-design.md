@@ -58,9 +58,9 @@ Docling 事件映射：
 
 - `IndexProgress` 增加可选 `doclingPhase`。新增纯函数 `doclingStatusLabel()` 生成中文状态文案。
 - `IndexProgressDetails` 接收任务 `stage/completed/total`：
-  - 整份文档仍在 Docling 阶段：显示阶段文案；已知总页数时显示 `已处理 X / Y 页` 和确定进度条，否则保持不确定进度条。
+  - 整份文档仍在 Docling 阶段：显示阶段文案；已知总页数时同时显示 `已处理 X / Y 页`。等待资源和加载模型阶段保持不确定进度条，进入页面解析后显示确定进度条；总量未知时始终不确定。
   - 视觉兜底阶段：显示 `识别图片与图表区域 completed / total` 及对应进度条，不再被 Docling 不确定状态遮住。
-  - 向量化、写入阶段继续显示已有计数。
+  - 向量化批次一旦开始就把任务阶段切到 `embedding`，避免在 Docling 阶段遮蔽向量化、写入计数。
 - 文档列表和后台任务列表都传入任务进度字段；轮询间隔保持 2 秒。
 
 ## 约束与风险

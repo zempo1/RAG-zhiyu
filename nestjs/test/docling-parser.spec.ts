@@ -1,7 +1,8 @@
 import { jest } from "@jest/globals";
 import { Logger } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -759,6 +760,114 @@ it("uses one default-mode parse without page range when all pages have native te
     expect(calls[0].pageStart).toBeUndefined();
     expect(calls[0].pageEnd).toBeUndefined();
     expect(parsed.blocks.map((block) => block.location.page)).toEqual([1, 2]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("counts requested pages when an uncached range returns fewer retained pages", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "docling-parser-"));
+  const snapshots: any[] = [];
+  const client = {
+    health: jest.fn().mockResolvedValue({
+      ready: true,
+      manifest: "manifest",
+      parserVersion: "docling-standard-v1",
+    }),
+    parse: jest.fn(async (_bytes: Buffer, _filename: string, options: any, _signal: any, onProgress: any) => {
+      if (options.pageStart === 1) {
+        await onProgress?.({ stage: "parsing", completedPages: 2, totalPages: 2 });
+        return rangeResult(1, 1);
+      }
+      await onProgress?.({ stage: "parsing", completedPages: 1, totalPages: 1 });
+      return rangeResult(3, 3);
+    }),
+  };
+  const nativeText = {
+    pageTextLengths: jest.fn().mockResolvedValue({
+      numPages: 3,
+      chars: new Map([
+        [1, 100],
+        [2, 100],
+        [3, 0],
+      ]),
+    }),
+  };
+  try {
+    const parser = new DoclingParser(
+      new ConfigService({ DOCLING_CACHE_DIR: directory }),
+      client as any,
+      undefined,
+      nativeText as any,
+    );
+    const context = {
+      userId: 1,
+      documentId: 2,
+      versionId: 3,
+      progress: jest.fn(async (value) => {
+        snapshots.push(value);
+      }),
+    };
+    const parsed = await parser.parseStructured(
+      Buffer.from("%PDF-1.4"),
+      "sample.pdf",
+      undefined,
+      context as any,
+    );
+    expect(parsed.blocks.map((block) => block.location.page)).toEqual([1, 3]);
+    expect(snapshots.at(-1)).toMatchObject({ pages: 3, totalPages: 3 });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it("counts planned pages when a cached full-document result is partial", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "docling-parser-"));
+  const bytes = Buffer.from("%PDF-1.4");
+  const manifest = "manifest";
+  const parserVersion = "docling-standard-v1";
+  const options = {
+    ocr: true,
+    ocrLang: "ch",
+    tableStructure: true,
+    formulaEnrichment: false,
+    pictureDescription: false,
+    ocrMode: "default",
+  };
+  const key = createHash("sha256")
+    .update(bytes)
+    .update(JSON.stringify({ options, manifest, parserVersion }))
+    .digest("hex");
+  writeFileSync(join(directory, `${key}.json`), JSON.stringify(rangeResult(1, 3)));
+  const client = {
+    health: jest.fn().mockResolvedValue({ ready: true, manifest, parserVersion }),
+    parse: jest.fn(),
+  };
+  const nativeText = {
+    pageTextLengths: jest.fn().mockResolvedValue({
+      numPages: 5,
+      chars: new Map([1, 2, 3, 4, 5].map((page) => [page, 100])),
+    }),
+  };
+  try {
+    const parser = new DoclingParser(
+      new ConfigService({ DOCLING_CACHE_DIR: directory }),
+      client as any,
+      undefined,
+      nativeText as any,
+    );
+    const snapshots: any[] = [];
+    const parsed = await parser.parseStructured(bytes, "sample.pdf", undefined, {
+      userId: 1,
+      documentId: 2,
+      versionId: 3,
+      progress: jest.fn(async (value) => {
+        snapshots.push(value);
+      }),
+    } as any);
+    expect(client.parse).not.toHaveBeenCalled();
+    expect(parsed.blocks).toHaveLength(3);
+    expect(snapshots.at(-1)).toMatchObject({ pages: 5, totalPages: 5 });
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

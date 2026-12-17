@@ -23,8 +23,9 @@
     </template>
     <template v-else-if="doclingActive">
       <span>{{ doclingLabel }}</span>
+      <span v-if="replaying" class="cache-note">正在核对前次进度并复用缓存</span>
       <el-progress
-        v-if="progress.pages.total"
+        v-if="progress.pages.total && !doclingStarting"
         class="page-progress"
         :class="{ 'is-flowing': flowing }"
         :show-text="false"
@@ -80,6 +81,9 @@ const doclingActive = computed(
     (!props.stage || props.stage === "parsing"),
 );
 const doclingLabel = computed(() => doclingStatusLabel(props.progress));
+const doclingStarting = computed(() =>
+  ["waiting", "initializing"].includes(props.progress?.doclingPhase ?? ""),
+);
 const visionActive = computed(() => props.stage === "vision");
 const visionTotal = computed(() => props.total ?? null);
 const visionCompleted = computed(() => {
