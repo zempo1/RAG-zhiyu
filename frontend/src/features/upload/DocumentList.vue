@@ -47,6 +47,9 @@
           <IndexProgressDetails
             v-if="doc.task && ['queued', 'running', 'retrying'].includes(doc.task.status)"
             :progress="doc.task.indexProgress"
+            :stage="doc.task.stage"
+            :completed="doc.task.completed"
+            :total="doc.task.total"
           />
           <el-progress
             v-if="

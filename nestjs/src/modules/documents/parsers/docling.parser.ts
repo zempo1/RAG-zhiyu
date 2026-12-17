@@ -12,7 +12,13 @@ import {
   SourceUnitLocation,
   SourceUnitType,
 } from "./parsed-document";
-import { DoclingClient, DoclingParseOptions, DoclingParseResult } from "./docling.client";
+import {
+  DoclingClient,
+  DoclingParseOptions,
+  DoclingParseResult,
+  DoclingProgress,
+} from "./docling.client";
+import { DoclingPageProgressTracker, DoclingProgressCounts } from "./docling-progress";
 import { ParseContext } from "./parse-context";
 import { VisionEnrichment } from "./vision-fallback.types";
 import { VisionFallbackService } from "./vision-fallback.service";
@@ -697,6 +703,7 @@ export class DoclingParser {
     health: { manifest: string; parserVersion: string },
     directory: string,
     context?: ParseContext,
+    onProgress?: (event: DoclingProgress) => void | Promise<void>,
   ): Promise<{ result: DoclingParseResult; cacheHit: boolean }> {
     const key = createHash("sha256")
       .update(bytes)
@@ -724,7 +731,13 @@ export class DoclingParser {
         }),
       );
       context?.beforeRequest?.();
-      result = await this.client.parse(bytes, filename, options, context?.signal);
+      result = await this.client.parse(
+        bytes,
+        filename,
+        options,
+        context?.signal,
+        onProgress,
+      );
       await mkdir(directory, { recursive: true });
       await writeFile(cachePath, JSON.stringify(result));
     }
@@ -761,6 +774,11 @@ export class DoclingParser {
     }
     const parts: ParsedDocument[] = [];
     let pageCount = plan.totalPages ?? 0;
+    const tracker = new DoclingPageProgressTracker(plan.totalPages);
+    const reportCounts = async (counts: DoclingProgressCounts) => {
+      if (counts.totalPages !== null) await progress?.(counts.pages, counts.totalPages);
+      await context?.progress?.(counts);
+    };
     let totalTexts = 0;
     let totalTables = 0;
     let totalPictures = 0;
@@ -774,6 +792,11 @@ export class DoclingParser {
         range.fullDocument ? undefined : range.start,
         range.fullDocument ? undefined : range.end,
       );
+      let rangeReportedTotal: number | null = null;
+      const onProgress = async (event: DoclingProgress) => {
+        if (event.totalPages !== null) rangeReportedTotal = event.totalPages;
+        await reportCounts(tracker.update(event));
+      };
       const { result, cacheHit } = await this.loadRange(
         bytes,
         filename,
@@ -781,9 +804,14 @@ export class DoclingParser {
         health,
         directory,
         context,
+        onProgress,
       );
       if (cacheHit) cacheHits++;
       if (!pageCount) pageCount = result.pages.length;
+      const requestedPages = range.fullDocument
+        ? (plan.totalPages ?? rangeReportedTotal ?? result.pages.length)
+        : range.end - range.start + 1;
+      await reportCounts(tracker.finishRange(requestedPages));
       const enrichments = this.visionFallback
         ? await this.visionFallback.enrich(result, { bytes, context, filename })
         : [];
@@ -801,12 +829,7 @@ export class DoclingParser {
     await context?.guard?.();
     const pageTotal = Math.max(1, pageCount);
     await progress?.(pageTotal, pageTotal);
-    await context?.progress?.({
-      pages: pageTotal,
-      totalPages: pageTotal,
-      regions: 0,
-      totalRegions: 0,
-    });
+    await context?.progress?.(tracker.finishRange(0));
     this.logger.log(
       JSON.stringify({
         event: "docling-parse",

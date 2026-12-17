@@ -281,6 +281,9 @@
                 <IndexProgressDetails
                   v-if="['queued', 'running', 'retrying'].includes(task.status)"
                   :progress="task.indexProgress"
+                  :stage="task.stage"
+                  :completed="task.completed"
+                  :total="task.total"
                 />
                 <div v-if="task.error" class="error-text">{{ task.error }}</div>
               </div>

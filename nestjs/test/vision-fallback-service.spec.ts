@@ -275,6 +275,33 @@ it("calls the vision model for a picture candidate and returns enrichment", asyn
   expect(ctx.modelAttempt).toHaveBeenCalled();
 });
 
+it("announces the initial vision stage before opening the renderer", async () => {
+  const base = fakeRenderer(await solidPng("#000000"));
+  let release!: () => void;
+  let entered!: () => void;
+  const started = new Promise<void>((resolve) => (entered = resolve));
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const open = jest.fn(async () => {
+    entered();
+    await gate;
+    return { render: base.render, destroy: base.destroy };
+  });
+  const llm = fakeLlm("图中文字");
+  const service = new VisionFallbackService(config(directory), llm.llm, { open } as any);
+  const ctx = context();
+  const running = service.enrich(result(docWithPicture(), [1]), {
+    bytes: new Uint8Array([1]),
+    context: ctx,
+    filename: "a.pdf",
+  });
+  await started;
+  expect(ctx.stage).toHaveBeenCalledWith("vision", 0, 1);
+  expect(llm.complete).not.toHaveBeenCalled();
+  release();
+  await running;
+  expect(ctx.stage).toHaveBeenLastCalledWith("vision", 1, 1);
+});
+
 it("skips a blank page candidate without calling the model", async () => {
   const renderer = fakeRenderer(await solidPng("#ffffff"));
   const llm = fakeLlm();

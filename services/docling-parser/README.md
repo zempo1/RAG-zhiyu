@@ -18,6 +18,16 @@ python -m uvicorn app:app --app-dir services\docling-parser --host 127.0.0.1 --p
 
 - `GET /health` → `{ ready, manifest, parserVersion, doclingVersion }`
 - `POST /v1/parse`（multipart PDF）→ `{ manifest, parserVersion, pages, document }`
+- `POST /v1/parse/stream`（multipart PDF）→ `application/x-ndjson`：先逐行输出
+  `{ type: "progress", stage, completedPages, totalPages }`，最后输出
+  `{ type: "result", result }`；失败输出 `{ type: "error", status, detail }`。
+
+进度流使用 Docling 原生的 `progress_callback`。`stage` 依次可能为 `waiting`（等待解析锁）、
+`initializing`（加载模型/初始化）、`parsing`（逐页解析）、`assembling`、`enriching`、
+`finishing`。`completedPages/totalPages` 是 Docling 已处理页数与总页数；多页文档会逐页变化，
+单页扫描件只会在该页完成时从 0 变为 1。首次加载模型可能长时间处于 `initializing`。
+转换在独立线程中执行，`/v1/parse` 也在线程池中执行，不阻塞其他请求；推理仍由进程内锁串行化。
+取消或断开进度连接不会中止已经开始的 Docling 推理。
 
 `document` 是 Docling `export_to_dict()` 的结果，NestJS 负责归一化 bbox 和映射为 SourceUnit。
 
