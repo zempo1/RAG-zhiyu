@@ -1,8 +1,37 @@
 <template>
   <div v-if="progress" class="index-counts">
-    <template v-if="wholeDocumentParsing">
-      <span>整份 PDF 解析中（Docling）</span>
+    <template v-if="visionActive">
+      <span
+        >识别图片与图表区域 {{ visionCompleted
+        }}{{ visionTotal == null ? "（统计中）" : " / " + visionTotal }}</span
+      >
       <el-progress
+        v-if="visionTotal"
+        class="page-progress"
+        :class="{ 'is-flowing': visionFlowing }"
+        :show-text="false"
+        :percentage="visionPercent"
+      />
+      <el-progress
+        v-else
+        class="page-progress"
+        :percentage="35"
+        :indeterminate="true"
+        :duration="2"
+        :show-text="false"
+      />
+    </template>
+    <template v-else-if="doclingActive">
+      <span>{{ doclingLabel }}</span>
+      <el-progress
+        v-if="progress.pages.total"
+        class="page-progress"
+        :class="{ 'is-flowing': flowing }"
+        :show-text="false"
+        :percentage="pagePercent"
+      />
+      <el-progress
+        v-else
         class="page-progress"
         :percentage="35"
         :indeterminate="true"
@@ -30,17 +59,39 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import {
+  doclingStatusLabel,
   isIndexProgressActive,
-  isWholeDocumentParsing,
   visibleIndexStages,
   type IndexProgress,
   type IndexStageKey,
 } from "../../utils/index-progress";
 
-const props = defineProps<{ progress?: IndexProgress }>();
+const props = defineProps<{
+  progress?: IndexProgress;
+  stage?: string;
+  completed?: number;
+  total?: number | null;
+}>();
 
 const stages = computed(() => visibleIndexStages(props.progress));
-const wholeDocumentParsing = computed(() => isWholeDocumentParsing(props.progress));
+const doclingActive = computed(
+  () =>
+    props.progress?.wholeDocument === true &&
+    (!props.stage || props.stage === "parsing"),
+);
+const doclingLabel = computed(() => doclingStatusLabel(props.progress));
+const visionActive = computed(() => props.stage === "vision");
+const visionTotal = computed(() => props.total ?? null);
+const visionCompleted = computed(() => {
+  const completed = Math.max(0, props.completed ?? 0);
+  return visionTotal.value == null ? completed : Math.min(completed, visionTotal.value);
+});
+const visionPercent = computed(() => {
+  const total = visionTotal.value;
+  if (!total) return 0;
+  return Math.min(100, Math.round((visionCompleted.value / total) * 100));
+});
+const visionFlowing = computed(() => visionPercent.value < 100);
 function completed(key: IndexStageKey) {
   const current = props.progress?.[key];
   if (!current) return 0;
