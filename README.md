@@ -12,7 +12,7 @@
   <img alt="Vue 3" src="https://img.shields.io/badge/Vue-3-42b883?style=flat-square&amp;logo=vuedotjs&amp;logoColor=white" />
   <img alt="NestJS 12" src="https://img.shields.io/badge/NestJS-12-e0234e?style=flat-square&amp;logo=nestjs&amp;logoColor=white" />
   <img alt="TypeScript 5.9" src="https://img.shields.io/badge/TypeScript-5.9-3178c6?style=flat-square&amp;logo=typescript&amp;logoColor=white" />
-  <img alt="Node.js >= 22.21.1" src="https://img.shields.io/badge/Node.js-%E2%89%A522.21.1-5fa04e?style=flat-square&amp;logo=nodedotjs&amp;logoColor=white" />
+  <img alt="Node.js 22" src="https://img.shields.io/badge/Node.js-22-5fa04e?style=flat-square&amp;logo=nodedotjs&amp;logoColor=white" />
 </p>
 <p>
   <img alt="MySQL 8" src="https://img.shields.io/badge/MySQL-8-4479a1?style=flat-square&amp;logo=mysql&amp;logoColor=white" />
