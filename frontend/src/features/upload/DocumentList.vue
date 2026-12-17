@@ -57,7 +57,11 @@
             :show-text="false"
           />
           <div
-            v-else-if="doc.task?.status === 'running' && !doc.task.indexProgress?.pages.total"
+            v-else-if="
+              doc.task?.status === 'running' &&
+              !doc.task.indexProgress?.pages.total &&
+              !doc.task.indexProgress?.wholeDocument
+            "
             class="index-progress-unknown"
             role="progressbar"
             aria-label="文档解析进度"

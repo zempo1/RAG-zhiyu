@@ -84,3 +84,31 @@ test("在账户设置更换头像，刷新后显示，并可退出登录", async
   await page.getByRole("button", { name: "确定", exact: true }).click();
   await expect(page.getByRole("button", { name: "立即开始" })).toBeVisible();
 });
+
+test("点击头像或用户名直接打开账户设置", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("token", "test-token");
+    localStorage.setItem("username", "测试账号");
+  });
+  await page.route("**/api/**", async (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (!pathname.startsWith("/api/")) return route.continue();
+    if (pathname === "/api/knowledge-bases")
+      return route.fulfill({ json: { data: [{ id: 1, name: "默认知识库", isDefault: 1 }] } });
+    if (pathname.endsWith("/documents"))
+      return route.fulfill({ json: { data: { items: [], total: 0 } } });
+    return route.fulfill({ json: { data: [] } });
+  });
+  await page.goto("/");
+  const dialog = page.getByRole("dialog", { name: "账户设置" });
+  await expect(dialog).toBeHidden();
+  const trigger = page.getByRole("button", { name: "查看个人资料" });
+
+  await trigger.locator(".user-avatar").click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "关闭弹窗" }).click();
+  await expect(dialog).toBeHidden();
+
+  await trigger.getByText("测试账号", { exact: true }).click();
+  await expect(dialog).toBeVisible();
+});

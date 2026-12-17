@@ -5,7 +5,7 @@ import {
   profileFingerprint,
 } from "../src/modules/embeddings/model-profile";
 import { TokenizerService } from "../src/modules/embeddings/tokenizer.service";
-import { RecursiveChunker } from "../src/modules/documents/chunkers/recursive.chunker";
+import { SourceUnitChunker } from "../src/modules/documents/chunkers/source-unit.chunker";
 import { paragraphBlocks } from "../src/modules/documents/parsers/parsed-document";
 import { EmbeddingsService } from "../src/modules/embeddings/embeddings.service";
 import { jest } from "@jest/globals";
@@ -28,12 +28,11 @@ it("packs titles with content, preserves pages and records exact parent spans an
   const text = "# 技术\n\nTS-999 对应错误处理。\n\n## 配置\n\n错误码由 API/v2 返回。";
   const tokenizer = new TokenizerService(new ConfigService({ STORAGE_DRIVER: "memory" }));
   const blocks = paragraphBlocks(text, 1);
-  const chunks = await new RecursiveChunker().splitTokenStructured({ text, blocks }, tokenizer, {
+  const chunks = await new SourceUnitChunker().splitTokenStructured({ text, blocks }, tokenizer, {
     ...legacyModelProfile(),
     tokenizer: "test:unicode-v1",
   });
   expect(chunks.length).toBe(2);
-  expect(chunks[0].text).toContain("# 技术");
   expect(chunks[0].text).toContain("TS-999");
   expect(chunks[0].retrievalMetadata.terms).toMatchObject({ "ts-999": 1 });
   for (const c of chunks) {

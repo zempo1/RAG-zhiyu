@@ -44,22 +44,70 @@ export function validateConfig(input: Record<string, unknown>): Record<string, a
   }
   delete c.PDF_ANALYSIS_MODE;
   delete c.PDF_ANALYSIS_NATIVE_FAST_PATH;
-  c.PDF_ANALYSIS_URL ||= "http://127.0.0.1:8091";
-  if (!["http:", "https:"].includes(new URL(c.PDF_ANALYSIS_URL).protocol))
-    throw new Error("PDF_ANALYSIS_URL must be HTTP(S)");
-  c.PDF_ANALYSIS_TIMEOUT_MS = Number(c.PDF_ANALYSIS_TIMEOUT_MS ?? 95000);
+  c.DOCLING_URL ||= "http://127.0.0.1:8092";
+  if (!["http:", "https:"].includes(new URL(c.DOCLING_URL).protocol))
+    throw new Error("DOCLING_URL must be HTTP(S)");
+  c.DOCLING_TIMEOUT_MS = Number(c.DOCLING_TIMEOUT_MS ?? 600000);
   if (
-    !Number.isSafeInteger(c.PDF_ANALYSIS_TIMEOUT_MS) ||
-    c.PDF_ANALYSIS_TIMEOUT_MS < 1 ||
-    c.PDF_ANALYSIS_TIMEOUT_MS > 600000
+    !Number.isSafeInteger(c.DOCLING_TIMEOUT_MS) ||
+    c.DOCLING_TIMEOUT_MS < 1 ||
+    c.DOCLING_TIMEOUT_MS > 1800000
   )
-    throw new Error("PDF_ANALYSIS_TIMEOUT_MS must be within [1,600000]");
+    throw new Error("DOCLING_TIMEOUT_MS must be within [1,1800000]");
   c.VISION_BASE_URL ||= "https://api.siliconflow.cn/v1";
   if (!["http:", "https:"].includes(new URL(c.VISION_BASE_URL).protocol))
     throw new Error("VISION_BASE_URL must be HTTP(S)");
   if (c.VISION_ENABLED !== undefined && ![true, false, "true", "false"].includes(c.VISION_ENABLED))
     throw new Error("VISION_ENABLED must be true or false");
   c.VISION_ENABLED = c.VISION_ENABLED !== false && c.VISION_ENABLED !== "false";
+  if (
+    c.VISION_FALLBACK_ENABLED !== undefined &&
+    ![true, false, "true", "false"].includes(c.VISION_FALLBACK_ENABLED)
+  )
+    throw new Error("VISION_FALLBACK_ENABLED must be true or false");
+  c.VISION_FALLBACK_ENABLED =
+    c.VISION_FALLBACK_ENABLED !== false && c.VISION_FALLBACK_ENABLED !== "false";
+  for (const [key, [fallback, min, max]] of Object.entries({
+    VISION_FALLBACK_MAX_CALLS_PER_DOCUMENT: [50, 0, 1000],
+    VISION_FALLBACK_MIN_PAGE_TEXT_CHARS: [30, 0, 100000],
+    VISION_FALLBACK_MIN_PICTURE_TEXT_CHARS: [4, 0, 100000],
+    VISION_FALLBACK_REPEATED_PICTURE_MIN_PAGES: [2, 1, 10000],
+    VISION_FALLBACK_REPEATED_TEXT_MIN_PAGES: [3, 1, 10000],
+    VISION_FALLBACK_REPEATED_TEXT_MAX_CHARS: [100, 0, 100000],
+    VISION_FALLBACK_MAX_IMAGE_SIDE: [1600, 64, 8192],
+    VISION_FALLBACK_MAX_OUTPUT_CHARS: [4000, 1, 100000],
+  } as Record<string, [number, number, number]>)) {
+    const value = c[key] === undefined ? fallback : c[key];
+    if (
+      (typeof value !== "number" && (typeof value !== "string" || !/^\d+$/.test(value))) ||
+      !Number.isSafeInteger(Number(value)) ||
+      Number(value) < min ||
+      Number(value) > max
+    )
+      throw new Error(`${key} must be an integer within [${min},${max}]`);
+    c[key] = Number(value);
+  }
+  for (const [key, fallback] of Object.entries({
+    VISION_FALLBACK_MIN_PAGE_INK_RATIO: 0.005,
+    VISION_FALLBACK_MIN_PICTURE_AREA_RATIO: 0.02,
+  })) {
+    const raw = c[key] === undefined ? fallback : c[key];
+    if (
+      (typeof raw !== "number" &&
+        (typeof raw !== "string" || !/^\d+(\.\d+)?$/.test(raw.trim()))) ||
+      !Number.isFinite(Number(raw)) ||
+      Number(raw) < 0 ||
+      Number(raw) > 1
+    )
+      throw new Error(`${key} must be within [0,1]`);
+    c[key] = Number(raw);
+  }
+  c.VISION_FALLBACK_PROMPT_VERSION = String(
+    c.VISION_FALLBACK_PROMPT_VERSION || "vision-fallback-v1",
+  );
+  if (!c.VISION_FALLBACK_PROMPT_VERSION.trim())
+    throw new Error("VISION_FALLBACK_PROMPT_VERSION must be nonempty");
+  c.VISION_FALLBACK_CACHE_DIR = resolve(c.VISION_FALLBACK_CACHE_DIR || ".data/vision-fallback");
   c.PAGE_ASSETS_DIR = resolve(c.PAGE_ASSETS_DIR || ".data/pages");
   c.EMBEDDING_PROVIDER ||= c.STORAGE_DRIVER === "memory" ? "local" : "siliconflow";
   if (!["local", "dashscope", "siliconflow"].includes(c.EMBEDDING_PROVIDER))

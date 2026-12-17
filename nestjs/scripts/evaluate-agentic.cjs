@@ -326,7 +326,7 @@ async function main(argv = process.argv.slice(2)) {
     const { DocumentsService } = load("modules/documents/documents.service");
     const { DocumentParser } = load("modules/documents/parsers/document.parser");
     const { IndexingService } = load("modules/documents/indexing/indexing.service");
-    const { RecursiveChunker } = load("modules/documents/chunkers/recursive.chunker");
+    const { SourceUnitChunker } = load("modules/documents/chunkers/source-unit.chunker");
     const { EmbeddingsService } = load("modules/embeddings/embeddings.service");
     const { TokenizerService } = load("modules/embeddings/tokenizer.service");
     const { InMemoryVectorStore } = load("modules/vector-store/in-memory-vector-store.service");
@@ -451,7 +451,7 @@ async function main(argv = process.argv.slice(2)) {
     const indexer = new IndexingService(
       store,
       parser,
-      new RecursiveChunker(),
+      new SourceUnitChunker(),
       embeddings,
       vectors,
       tasks,

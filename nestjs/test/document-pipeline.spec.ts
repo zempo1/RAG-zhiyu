@@ -1,4 +1,7 @@
 import { pipeline } from "./helpers/pipeline";
+import { IndexingService } from "../src/modules/documents/indexing/indexing.service";
+import { SourceUnitChunker } from "../src/modules/documents/chunkers/source-unit.chunker";
+import { paragraphBlocks } from "../src/modules/documents/parsers/parsed-document";
 
 describe("asynchronous document lifecycle", () => {
   let p: Awaited<ReturnType<typeof pipeline>>;
@@ -30,6 +33,36 @@ describe("asynchronous document lifecycle", () => {
         })
       ).map((m) => m.segment.text),
     ).toEqual(["旧版正文"]);
+  });
+
+  it("marks PDF progress as whole-document and keeps page counters reported by Docling", async () => {
+    const accepted = await p.documents.ingest(Buffer.from("%PDF-1.4"), "a.pdf", 1);
+    const parser = {
+      parsePages: async function* (_bytes: Uint8Array, context: any, progress: any) {
+        await progress?.(2, 2);
+        await context?.progress?.({
+          pages: 2,
+          totalPages: 2,
+          regions: 0,
+          totalRegions: 0,
+        });
+        yield { text: "PDF 正文", blocks: paragraphBlocks("PDF 正文", null) };
+      },
+    };
+    const indexing = new IndexingService(
+      p.store,
+      parser as any,
+      new SourceUnitChunker(),
+      p.embeddings as any,
+      p.vectors,
+      p.tasks,
+      p.config,
+    );
+    await indexing.process(accepted.taskId);
+    const task = await p.tasks.get(accepted.taskId, 1);
+    expect(task.indexProgress?.wholeDocument).toBe(true);
+    expect(task.indexProgress?.pages).toEqual({ completed: 2, total: 2 });
+    expect(task.indexProgress?.regions).toEqual({ completed: 0, total: 0 });
   });
 
   it("preserves the published version after a failed replacement and only publishes the latest accepted replacement", async () => {

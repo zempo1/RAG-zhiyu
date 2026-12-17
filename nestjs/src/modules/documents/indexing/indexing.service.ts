@@ -16,8 +16,8 @@ import { ApiError, errorMessage } from "../../../common/api-error";
 import { retryTransientRequest } from "../../../common/transient-request";
 import { DocumentParser } from "../parsers/document.parser";
 import { ParsedBlock, paragraphBlocks } from "../parsers/parsed-document";
-import type { ParseContext } from "../parsers/pdf/vision/pdf-visual.service";
-import { RecursiveChunker } from "../chunkers/recursive.chunker";
+import type { ParseContext } from "../parsers/parse-context";
+import { SourceUnitChunker } from "../chunkers/source-unit.chunker";
 import {
   EmbeddingsService,
   REMOTE_EMBEDDING_BATCH_SIZE,
@@ -37,6 +37,7 @@ type IndexBlock = ParsedBlock & { retrievalMetadata?: Record<string, unknown> };
 type Count = { completed: number; total: number | null };
 type IndexProgress = Record<"pages" | "regions" | "embedding" | "indexing", Count> & {
   previousRecognition?: { pages: number; regions: number };
+  wholeDocument?: boolean;
 };
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
@@ -48,7 +49,7 @@ export class IndexingService {
   constructor(
     private readonly store: Store,
     private readonly parser: DocumentParser,
-    private readonly chunker: RecursiveChunker,
+    private readonly chunker: SourceUnitChunker,
     private readonly embeddings: EmbeddingsService,
     private readonly vectors: VectorStore,
     private readonly tasks: TasksService,
@@ -453,6 +454,7 @@ export class IndexingService {
       regions: { completed: 0, total: null },
       embedding: { completed: 0, total: null },
       indexing: { completed: 0, total: null },
+      ...(pdf ? { wholeDocument: true } : {}),
     };
     const previous = task.payload?.indexProgress as IndexProgress | undefined;
     if (pdf && previous) {
@@ -531,7 +533,7 @@ export class IndexingService {
       progress: (progress) => {
         counters.pages = { completed: progress.pages, total: progress.totalPages };
         counters.regions = { completed: progress.regions, total: progress.totalRegions };
-        return update(lastStage.stage, lastStage.completed, lastStage.total);
+        return update(lastStage.stage, lastStage.completed, lastStage.total, true);
       },
     };
     const existing = await this.withExecution(task, token, async (tx, doc) => {

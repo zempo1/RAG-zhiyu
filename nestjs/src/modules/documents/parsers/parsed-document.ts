@@ -11,6 +11,12 @@ export interface RegionImageRef extends PageImageRef {
   kind: "region" | "scan" | "fallback";
 }
 export type ContentType = "native" | "ocr" | "table" | "figure" | "formula";
+export type SourceUnitType = "paragraph" | "list" | "table" | "formula" | "figure" | "heading";
+export interface SourceUnitLocation {
+  page: number;
+  bbox: RegionBox;
+  rects?: RegionBox[];
+}
 export interface PdfFormula {
   latex: string;
   transcription: string;
@@ -39,6 +45,11 @@ export interface PdfTableLocation {
 export interface SourceLocation {
   anchorVersion?: 1;
   anchors?: PdfSourceAnchor[];
+  /** Stable document-unit identity used to merge retrieval chunks into one citation. */
+  sourceUnitId?: string;
+  sourceUnitType?: SourceUnitType;
+  /** Per-page geometry for units that span pages (paragraphs/tables). */
+  locations?: SourceUnitLocation[];
   contentType?: ContentType;
   pageImage?: PageImageRef;
   regionImage?: RegionImageRef;

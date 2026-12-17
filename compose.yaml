@@ -1,15 +1,20 @@
 name: ai-rag
 services:
-  pdf-analysis:
-    profiles: ["pdf-analysis"]
-    build: ./services/pdf-analysis
-    ports: ["127.0.0.1:8091:8091"]
+  docling-parser:
+    build: ./services/docling-parser
+    ports: ["127.0.0.1:8092:8092"]
     environment:
-      PDF_ANALYSIS_HOST: "0.0.0.0"
-      PDF_ANALYSIS_PORT: "8091"
-      PDF_ANALYSIS_MODEL_DIR: "/models"
-    volumes: ["pdf-analysis-models:/models"]
+      HF_HOME: "/models/hf"
+      HF_HUB_DISABLE_SYMLINKS: "1"
+      HF_HUB_DISABLE_XET: "1"
+      HF_ENDPOINT: "${HF_ENDPOINT:-https://hf-mirror.com}"
+    volumes: ["docling-cache:/models"]
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8092/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
   redis:
     image: redis:7.4-alpine
     command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
@@ -48,6 +53,6 @@ services:
     profiles: ["test"]
     ports: ["127.0.0.1:16333:6333"]
 volumes:
-  pdf-analysis-models:
+  docling-cache:
   redis-data:
   qdrant-data:
