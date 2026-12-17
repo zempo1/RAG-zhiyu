@@ -141,4 +141,36 @@ describe("DoclingClient streaming parse", () => {
       await server.close();
     }
   });
+
+  it("propagates a progress callback failure unchanged so cancellation keeps its type", async () => {
+    class Superseded extends Error {}
+    const cancellation = new Superseded("document superseded");
+    const server = await startServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/x-ndjson", Connection: "close" });
+      res.end(
+        line({ type: "progress", stage: "parsing", completedPages: 1, totalPages: 2 }) +
+          line({ type: "result", result: validResult }),
+      );
+    });
+    try {
+      let caught: unknown;
+      try {
+        await clientFor(server.url).parse(
+          Buffer.from("%PDF-1.4"),
+          "sample.pdf",
+          {},
+          undefined,
+          () => {
+            throw cancellation;
+          },
+        );
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBe(cancellation);
+      expect(caught).toBeInstanceOf(Superseded);
+    } finally {
+      await server.close();
+    }
+  });
 });
