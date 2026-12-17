@@ -126,7 +126,11 @@ export class DoclingClient {
       if (message?.type === "progress") {
         const progress = progressFromMessage(message);
         if (!progress) throw new DoclingStreamError("Docling 响应格式错误");
-        await onProgress?.(progress);
+        try {
+          await onProgress?.(progress);
+        } catch (error) {
+          throw new DoclingCallbackError(error);
+        }
       } else if (message?.type === "error") {
         const detail =
           typeof message.detail === "string" && message.detail.trim()
@@ -155,6 +159,7 @@ export class DoclingClient {
       if (buffered.trim()) await handleLine(buffered);
     } catch (error) {
       await reader.cancel().catch(() => undefined);
+      if (error instanceof DoclingCallbackError) throw error.cause;
       if (error instanceof DoclingStreamError) throw error;
       if (signal?.aborted) throw signal.reason;
       if (timeout.aborted)
@@ -172,6 +177,11 @@ export class DoclingClient {
 }
 
 class DoclingStreamError extends Error {}
+class DoclingCallbackError extends Error {
+  constructor(readonly cause: unknown) {
+    super("Docling progress callback failed");
+  }
+}
 
 function validResult(input: any): DoclingParseResult {
   const result = input as DoclingParseResult;
