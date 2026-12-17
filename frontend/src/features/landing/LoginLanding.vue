@@ -128,7 +128,7 @@
 
     <!-- Auth Overlay -->
     <Transition name="fade">
-      <div v-if="showAuth" class="auth-overlay" @click.self="showAuth = false">
+      <div v-if="showAuth" class="auth-overlay">
         <div class="auth-card">
           <div class="auth-header">
             <h2>{{ isLogin ? "登录" : "注册" }}</h2>
@@ -160,8 +160,8 @@
               type="primary"
               class="auth-btn"
               size="large"
+              native-type="submit"
               :loading="loading"
-              @click="handleAuth"
             >
               {{ isLogin ? "登录" : "注册" }}
             </el-button>
@@ -275,6 +275,7 @@ const emit = defineEmits(["success"]);
 const toast = useToast();
 
 const handleAuth = async () => {
+  if (loading.value) return;
   if (!form.username || !form.password) {
     toast.warning("请输入用户名和密码");
     return;

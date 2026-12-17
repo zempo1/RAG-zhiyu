@@ -56,3 +56,28 @@ test("窄屏下所有功能都可滚动查看，减少动态效果时直接显�
   await expect(preview.locator(".typed-answer")).toHaveText(/初始序列号。$/);
   await expect(preview.locator(".is-typing")).toHaveCount(0);
 });
+
+test("登录注册弹窗回车提交，点击遮罩不关闭", async ({ page }) => {
+  let registerBody: unknown;
+  await page.route("**/api/**", async (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (!pathname.startsWith("/api/")) return route.continue();
+    if (pathname === "/api/auth/register") {
+      registerBody = route.request().postDataJSON();
+      return route.fulfill({ json: { token: "test-token", username: "new-user" } });
+    }
+    return route.fulfill({ json: { data: [] } });
+  });
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "立即开始" }).click();
+  await page.getByRole("button", { name: "立即注册" }).click();
+  await expect(page.getByRole("heading", { name: "注册", exact: true })).toBeVisible();
+
+  await page.locator(".auth-overlay").click({ position: { x: 5, y: 5 } });
+  await expect(page.getByRole("heading", { name: "注册", exact: true })).toBeVisible();
+
+  await page.getByPlaceholder("用户名").fill("new-user");
+  await page.getByPlaceholder("密码").fill("secret");
+  await page.getByPlaceholder("密码").press("Enter");
+  await expect.poll(() => registerBody).toEqual({ username: "new-user", password: "secret" });
+});

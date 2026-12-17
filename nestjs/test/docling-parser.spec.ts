@@ -98,6 +98,240 @@ function sampleDocument() {
   };
 }
 
+function crossPageListDocument(
+  options: {
+    previousText?: string;
+    continuationText?: string;
+    includeFurniture?: boolean;
+    includeNextList?: boolean;
+    nextHeading?: string;
+  } = {},
+) {
+  const width = 595.32;
+  const height = 841.92;
+  const previousText =
+    options.previousText ??
+    "5） 颅神经损伤症状：三叉神经-面部麻木；滑车神经-复视；舌下神经-舌肌萎缩、伸舌";
+  const continuationText =
+    options.continuationText ?? "偏斜；动眼神经-眼睑下垂、眼球运动受限";
+  const listTexts = [
+    "1） 涕血",
+    "2） 鼻塞",
+    "3） 耳鸣、耳聋、听力减退",
+    "4） 头痛",
+    previousText,
+  ];
+  const texts: any[] = [
+    {
+      self_ref: "#/texts/527",
+      label: "section_header",
+      level: 1,
+      text: "75、鼻咽癌临床常见表现（好发于咽隐窝）",
+      content_layer: "body",
+      prov: prov(15, bbox(90.024, 700, 300, 690)),
+    },
+    ...listTexts.map((text, index) => ({
+      self_ref: `#/texts/${528 + index}`,
+      label: "list_item",
+      text,
+      content_layer: "body",
+      prov: prov(
+        15,
+        index === 4
+          ? bbox(90.024, 88.992, 505.516, 78.83)
+          : bbox(90.024, 700 - index * 20, 300, 690 - index * 20),
+      ),
+    })),
+  ];
+  const bodyChildren: any[] = [
+    { $ref: "#/texts/527" },
+    { $ref: "#/groups/118" },
+  ];
+  if (options.includeFurniture) {
+    texts.push(
+      {
+        self_ref: "#/texts/533",
+        label: "page_header",
+        text: "16",
+        content_layer: "furniture",
+        prov: prov(16, bbox(90.264, 796.917, 99.324, 789.168)),
+      },
+      {
+        self_ref: "#/texts/534",
+        label: "page_header",
+        text: "Copy right-阿呆",
+        content_layer: "furniture",
+        prov: prov(16, bbox(264.77, 797.931, 330.67, 788.688)),
+      },
+    );
+    bodyChildren.push({ $ref: "#/texts/533" }, { $ref: "#/texts/534" });
+  }
+  if (options.nextHeading) {
+    texts.push({
+      self_ref: "#/texts/538",
+      label: "section_header",
+      level: 1,
+      text: options.nextHeading,
+      content_layer: "body",
+      prov: prov(16, bbox(90.024, 780, 300, 770)),
+    });
+    bodyChildren.push({ $ref: "#/texts/538" });
+  }
+  texts.push({
+    self_ref: "#/texts/535",
+    label: "text",
+    text: continuationText,
+    content_layer: "body",
+    prov: prov(16, bbox(108.02, 767.328, 307.749, 757.166)),
+  });
+  bodyChildren.push({ $ref: "#/texts/535" });
+  const groups: any[] = [
+    {
+      self_ref: "#/groups/118",
+      label: "list",
+      name: "list",
+      content_layer: "body",
+      children: listTexts.map((_, index) => ({ $ref: `#/texts/${528 + index}` })),
+    },
+  ];
+  if (options.includeNextList !== false) {
+    texts.push(
+      {
+        self_ref: "#/texts/536",
+        label: "list_item",
+        text: "6） 颈部淋巴结肿大",
+        content_layer: "body",
+        prov: prov(16, bbox(90.024, 751.708, 181.708, 741.546)),
+      },
+      {
+        self_ref: "#/texts/537",
+        label: "list_item",
+        text: "7） 远处转移常见于骨、肝、肺",
+        content_layer: "body",
+        prov: prov(16, bbox(90.024, 736.108, 234.148, 725.946)),
+      },
+    );
+    groups.push({
+      self_ref: "#/groups/119",
+      label: "list",
+      name: "list",
+      content_layer: "body",
+      children: [{ $ref: "#/texts/536" }, { $ref: "#/texts/537" }],
+    });
+    bodyChildren.push({ $ref: "#/groups/119" });
+  }
+  return {
+    pages: {
+      "15": { page_no: 15, size: { width, height } },
+      "16": { page_no: 16, size: { width, height } },
+    },
+    body: { children: bodyChildren },
+    texts,
+    tables: [],
+    pictures: [],
+    groups,
+  };
+}
+
+const crossPagePages = [
+  { page: 15, width: 595.32, height: 841.92 },
+  { page: 16, width: 595.32, height: 841.92 },
+];
+
+it("merges a cross-page list continuation and drops furniture headers", () => {
+  const parsed = mapDoclingDocument(
+    crossPageListDocument({ includeFurniture: true }),
+    crossPagePages,
+  );
+  const list = parsed.blocks.find(
+    (block) => block.location.sourceUnitId === "docling:#/texts/528",
+  );
+  expect(list?.text).toBe(
+    "1） 涕血\n2） 鼻塞\n3） 耳鸣、耳聋、听力减退\n4） 头痛\n" +
+      "5） 颅神经损伤症状：三叉神经-面部麻木；滑车神经-复视；舌下神经-舌肌萎缩、伸舌" +
+      "偏斜；动眼神经-眼睑下垂、眼球运动受限",
+  );
+  expect(
+    [...new Set(list?.location.locations?.map((location) => location.page))],
+  ).toEqual([15, 16]);
+  expect(list?.location.locations?.at(-1)?.page).toBe(16);
+  expect(list?.location.page).toBe(15);
+  expect(
+    parsed.blocks.some(
+      (block) => block.location.sourceUnitId === "docling:#/texts/535",
+    ),
+  ).toBe(false);
+  expect(
+    parsed.blocks.some(
+      (block) => block.text === "16" || block.text === "Copy right-阿呆",
+    ),
+  ).toBe(false);
+  const next = parsed.blocks.find(
+    (block) => block.location.sourceUnitId === "docling:#/texts/536",
+  );
+  expect(next?.text).toBe("6） 颈部淋巴结肿大\n7） 远处转移常见于骨、肝、肺");
+  expect(parsed.text).not.toContain("Copy right-阿呆");
+});
+
+it("does not merge a cross-page text that starts a new numbered item", () => {
+  const parsed = mapDoclingDocument(
+    crossPageListDocument({
+      continuationText: "6） 颈部淋巴结肿大",
+      includeNextList: false,
+    }),
+    crossPagePages,
+  );
+  const previous = parsed.blocks.find(
+    (block) => block.location.sourceUnitId === "docling:#/texts/528",
+  );
+  const continuation = parsed.blocks.find(
+    (block) => block.location.sourceUnitId === "docling:#/texts/535",
+  );
+  expect(previous?.text.endsWith("伸舌")).toBe(true);
+  expect(previous?.text).not.toContain("6） 颈部淋巴结肿大");
+  expect(continuation?.text).toBe("6） 颈部淋巴结肿大");
+});
+
+it("does not merge a cross-page continuation after terminal punctuation", () => {
+  const parsed = mapDoclingDocument(
+    crossPageListDocument({
+      previousText:
+        "5） 颅神经损伤症状：三叉神经-面部麻木；滑车神经-复视；舌下神经-舌肌萎缩、伸舌。",
+      includeNextList: false,
+    }),
+    crossPagePages,
+  );
+  const previous = parsed.blocks.find(
+    (block) => block.location.sourceUnitId === "docling:#/texts/528",
+  );
+  const continuation = parsed.blocks.find(
+    (block) => block.location.sourceUnitId === "docling:#/texts/535",
+  );
+  expect(previous?.text.endsWith("伸舌。")).toBe(true);
+  expect(previous?.text).not.toContain("偏斜");
+  expect(continuation?.text).toBe("偏斜；动眼神经-眼睑下垂、眼球运动受限");
+});
+
+it("does not merge a cross-page continuation under a different heading", () => {
+  const parsed = mapDoclingDocument(
+    crossPageListDocument({
+      nextHeading: "76、鼻咽癌诊断标准",
+      includeNextList: false,
+    }),
+    crossPagePages,
+  );
+  const previous = parsed.blocks.find(
+    (block) => block.location.sourceUnitId === "docling:#/texts/528",
+  );
+  const continuation = parsed.blocks.find(
+    (block) => block.location.sourceUnitId === "docling:#/texts/535",
+  );
+  expect(previous?.text.endsWith("伸舌")).toBe(true);
+  expect(previous?.text).not.toContain("偏斜");
+  expect(continuation?.text).toBe("偏斜；动眼神经-眼睑下垂、眼球运动受限");
+  expect(continuation?.location.heading).toBe("76、鼻咽癌诊断标准");
+});
+
 function pictureDocument() {
   return {
     pages: { "1": { page_no: 1, size: { width: 100, height: 200 } } },

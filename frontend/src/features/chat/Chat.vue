@@ -76,13 +76,13 @@
                 <div v-if="msg.role === 'user' && msg.retrievalContext" class="message-scope">
                   {{ scopeLabel(msg.retrievalContext) }}
                 </div>
-                <button
+               <!-- <button
                   v-if="msg.role === 'assistant' && (msg.retrievalRunId || msg.diagnostics?.runId)"
                   class="debug-trigger"
                   @click="debugRunId = Number(msg.retrievalRunId || msg.diagnostics?.runId)"
                 >
                   查看检索过程
-                </button>
+                </button> -->
                 <span
                   v-if="
                     msg.generationStatus === 'interrupted' && !msg.cancelNotice && !msg.taskError

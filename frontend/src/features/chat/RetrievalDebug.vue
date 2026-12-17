@@ -60,24 +60,24 @@ const sections = computed(() => {
       label: "原始问题",
       value: d.originalQuestion ?? d.question,
     },
-    {
-      key: "rewrite",
-      label: "查询计划与改写",
-      value: d.plan ?? d.queryPlan ?? { mode: d.mode, rewrittenQuestion: d.rewrittenQuestion },
-    },
+    // {
+    //   key: "rewrite",
+    //   label: "查询计划与改写",
+    //   value: d.plan ?? d.queryPlan ?? { mode: d.mode, rewrittenQuestion: d.rewrittenQuestion },
+    // },
     {
       key: "scope",
       label: "目标文件与生效版本",
       value: d.scope ?? d.targets ?? d.documentIds,
     },
-    {
-      key: "candidates",
-      label: "关键词与向量候选",
-      value: {
-        lexical: d.candidates?.lexical ?? d.lexical ?? d.bm25,
-        vector: d.candidates?.vector ?? d.candidates?.dense ?? d.vector ?? d.dense,
-      },
-    },
+    // {
+    //   key: "candidates",
+    //   label: "关键词与向量候选",
+    //   value: {
+    //     lexical: d.candidates?.lexical ?? d.lexical ?? d.bm25,
+    //     vector: d.candidates?.vector ?? d.candidates?.dense ?? d.vector ?? d.dense,
+    //   },
+    // },
     {
       key: "fusion",
       label: "融合排名",

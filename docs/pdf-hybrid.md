@@ -41,6 +41,8 @@ Docling 负责所有页面的标准解析；NestJS 在映射前按内容质量�
 ## 文档模型与分块
 
 - Docling 正文块映射为 `SourceUnit`：段落、列表、标题、表格、公式、图；`location.sourceUnitId` 为稳定来源标识，`location.locations` 支持跨页段落/表格。
+- Docling 标记为 `content_layer=furniture` 或 `page_header`/`page_footer` 的页眉页脚不进入 SourceUnit 索引。
+- 跨页续行合并：前页末尾列表/段落无终止标点、后页顶部同一章节下的无编号 `text` 节点，会合并进前一个 SourceUnit，`locations`/`anchors` 同时覆盖两页；以列表编号开头、句末标点结尾或章节变化时不合并。
 - `SourceUnitChunker`（`nestjs/src/modules/documents/chunkers/source-unit.chunker.ts`）每个 chunk 只属于一个 SourceUnit；段落内按 tokenizer 切分，表格超限按行组切分并重复表头，公式/图原子。
 - 检索的词法索引使用 `embeddingText`（含章节标题/表格标题）而不是只使用表格单元格文本；因此“肺癌的国际分期”这类按标题提问也能命中没有正文标题的跨页 TNM 表格，旧索引无需重建即可生效。
 - 表格文本输出为 Markdown；模型回答中的表格证据必须保留 Markdown 表格，不能改写成项目符号或省略行列。公式保留 LaTeX（启用 formula enrichment 时）；图片保留 bbox 与 caption。
