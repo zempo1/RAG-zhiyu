@@ -21,5 +21,9 @@ it("图解证据不要求向用户声明未提供原图", async () => {
   expect(prompt).toContain(TEXT_EVIDENCE_RULE);
   expect(prompt).toContain("不得声称核对过原图");
   expect(prompt).toContain("不得说原文未提供原图");
+  expect(prompt).toContain("历史消息中的旧回答");
+  expect(prompt).toContain("引用编号只对应当前证据列表");
+  expect(prompt).toContain("Markdown 表格");
+  expect(prompt).toContain("跨页");
   expect(prompt).not.toContain("未提供原图，不声称核对过原图");
 });

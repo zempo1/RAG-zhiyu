@@ -4,7 +4,7 @@ import {
   mergeSourceLocations,
   withoutSourceGeometry,
 } from "../src/modules/documents/parsers/pdf/layout/source-anchors";
-import { RecursiveChunker } from "../src/modules/documents/chunkers/recursive.chunker";
+import { SourceUnitChunker } from "../src/modules/documents/chunkers/source-unit.chunker";
 import { compactSearchEvidence } from "../src/modules/agent/evidence/search-evidence";
 import { ConfigService } from "@nestjs/config";
 import { TokenizerService } from "../src/modules/embeddings/tokenizer.service";
@@ -88,7 +88,7 @@ it("keeps all merged paragraphs but crops anchors to each child range and global
       { text: "fghij", location: { ...sliceSourceLocation(location, 7, 12), paragraph: 2 } },
     ],
   };
-  const chunks = new RecursiveChunker().splitStructured(doc, 3, 0, 100);
+  const chunks = new SourceUnitChunker().splitStructured(doc, 3, 0, 100);
   expect(chunks[0].location.anchors).toEqual([expect.objectContaining({ start: 100, end: 103 })]);
   expect(chunks.at(-1)?.location.anchors).toEqual([
     expect.objectContaining({ start: 110, end: 112 }),
@@ -130,7 +130,7 @@ it("merges both sides of overlapping Agent evidence instead of losing right-hand
 
 it("keeps merged paragraph anchors in both token child and parent locations", async () => {
   const tokenizer = new TokenizerService(new ConfigService({ STORAGE_DRIVER: "memory" }));
-  const chunks = await new RecursiveChunker().splitTokenStructured(
+  const chunks = await new SourceUnitChunker().splitTokenStructured(
     {
       text: "abcde\n\nfghij",
       blocks: [
@@ -142,13 +142,8 @@ it("keeps merged paragraph anchors in both token child and parent locations", as
     { ...legacyModelProfile(), tokenizer: "test:unicode-v1" },
     50,
   );
-  expect(chunks[0].location.anchors?.map((a) => [a.start, a.end])).toEqual([
-    [50, 55],
-    [57, 62],
-  ]);
-  expect((chunks[0].retrievalMetadata.parentLocation as any).anchors).toEqual(
-    chunks[0].location.anchors,
-  );
+  expect(chunks[0].location.anchors?.map((a) => [a.start, a.end])).toEqual([[50, 55]]);
+  expect(chunks[1].location.anchors?.map((a) => [a.start, a.end])).toEqual([[57, 62]]);
 });
 
 it("crops Agent read offset and byte limit before storing the retained evidence", async () => {

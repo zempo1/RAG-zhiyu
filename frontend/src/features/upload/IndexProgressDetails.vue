@@ -1,33 +1,47 @@
 <template>
   <div v-if="progress" class="index-counts">
-    <span v-for="[key, label] in stages" :key="key">
-      {{ label }} {{ completed(key)
-      }}{{ progress[key].total == null ? "（统计中）" : " / " + progress[key].total }}
-    </span>
-    <span v-if="replaying" class="cache-note">正在核对前次进度并复用缓存</span>
-    <el-progress
-      v-if="progress.pages.total"
-      class="page-progress"
-      :class="{ 'is-flowing': flowing }"
-      :show-text="false"
-      :percentage="pagePercent"
-    />
+    <template v-if="wholeDocumentParsing">
+      <span>整份 PDF 解析中（Docling）</span>
+      <el-progress
+        class="page-progress"
+        :percentage="35"
+        :indeterminate="true"
+        :duration="2"
+        :show-text="false"
+      />
+    </template>
+    <template v-else>
+      <span v-for="[key, label] in stages" :key="key">
+        {{ label }} {{ completed(key)
+        }}{{ progress[key].total == null ? "（统计中）" : " / " + progress[key].total }}
+      </span>
+      <span v-if="replaying" class="cache-note">正在核对前次进度并复用缓存</span>
+      <el-progress
+        v-if="progress.pages.total"
+        class="page-progress"
+        :class="{ 'is-flowing': flowing }"
+        :show-text="false"
+        :percentage="pagePercent"
+      />
+    </template>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed } from "vue";
-import type { ProcessingTask } from "../../api/knowledge-bases";
+import {
+  isIndexProgressActive,
+  isWholeDocumentParsing,
+  visibleIndexStages,
+  type IndexProgress,
+  type IndexStageKey,
+} from "../../utils/index-progress";
 
-const props = defineProps<{ progress?: ProcessingTask["indexProgress"] }>();
+const props = defineProps<{ progress?: IndexProgress }>();
 
-const stages = [
-  ["pages", "解析页"],
-  ["regions", "识别区域"],
-  ["embedding", "向量块"],
-  ["indexing", "已写入"],
-] as const;
-function completed(key: (typeof stages)[number][0]) {
+const stages = computed(() => visibleIndexStages(props.progress));
+const wholeDocumentParsing = computed(() => isWholeDocumentParsing(props.progress));
+function completed(key: IndexStageKey) {
   const current = props.progress?.[key];
   if (!current) return 0;
   const previous =
@@ -39,8 +53,10 @@ const pagePercent = computed(() => {
   if (!total) return 0;
   return Math.min(100, Math.round((completed("pages") / total) * 100));
 });
-/** 只在解析进行中流动；完成或尚未开始时保持静止，避免一直闪。 */
-const flowing = computed(() => pagePercent.value > 0 && pagePercent.value < 100);
+/** 解析、向量化、写入仍在进行时保持流动，全部完成才停下。 */
+const flowing = computed(
+  () => isIndexProgressActive(props.progress) && pagePercent.value > 0,
+);
 const replaying = computed(() => {
   const progress = props.progress;
   return (

@@ -339,7 +339,6 @@
     :deep(.markdown-body) {
       --table-rule: light-dark(#ccd7e5, #3f3f46);
       color: var(--text-primary);
-      overflow-x: auto;
 
       > :first-child {
         margin-top: 0;

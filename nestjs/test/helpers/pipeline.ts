@@ -9,7 +9,7 @@ import { TasksService } from "../../src/modules/tasks/tasks.service";
 import { DocumentsService } from "../../src/modules/documents/documents.service";
 import { IndexingService } from "../../src/modules/documents/indexing/indexing.service";
 import { DocumentParser } from "../../src/modules/documents/parsers/document.parser";
-import { RecursiveChunker } from "../../src/modules/documents/chunkers/recursive.chunker";
+import { SourceUnitChunker } from "../../src/modules/documents/chunkers/source-unit.chunker";
 import { InMemoryVectorStore } from "../../src/modules/vector-store/in-memory-vector-store.service";
 
 export async function pipeline() {
@@ -40,7 +40,7 @@ export async function pipeline() {
   const indexing = new IndexingService(
     store,
     new DocumentParser(),
-    new RecursiveChunker(),
+    new SourceUnitChunker(),
     embeddings as any,
     vectors,
     tasks,
