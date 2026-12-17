@@ -15,6 +15,7 @@ DOCLING_TABLE_STRUCTURE=true
 DOCLING_FORMULA_ENRICHMENT=false
 DOCLING_PICTURE_DESCRIPTION=false
 DOCLING_CACHE_DIR=.data/docling-parsed
+DOCLING_PAGE_BATCH_SIZE=4       # 大文档按页分批调用 Docling，限制 2G 服务器峰值内存
 ```
 
 - `/health` 返回 `{ ready, manifest, parserVersion, doclingVersion }`

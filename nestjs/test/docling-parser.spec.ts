@@ -724,6 +724,49 @@ it("selects OCR mode per native-text page and merges range results", async () =>
   }
 });
 
+it("splits a large scanned document into bounded page batches", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "docling-parser-"));
+  const calls: any[] = [];
+  const client = {
+    health: jest.fn().mockResolvedValue({
+      ready: true,
+      manifest: "manifest",
+      parserVersion: "docling-standard-v1",
+    }),
+    parse: jest.fn(async (_bytes: Buffer, _filename: string, options: any) => {
+      calls.push(options);
+      return rangeResult(options.pageStart ?? 1, options.pageEnd ?? 9);
+    }),
+  };
+  const nativeText = {
+    pageTextLengths: jest.fn().mockResolvedValue({
+      numPages: 9,
+      chars: new Map(Array.from({ length: 9 }, (_, index) => [index + 1, 0])),
+    }),
+  };
+  try {
+    const parser = new DoclingParser(
+      new ConfigService({ DOCLING_CACHE_DIR: directory }),
+      client as any,
+      undefined,
+      nativeText as any,
+    );
+    const parsed = await parser.parseStructured(Buffer.from("%PDF-1.4"), "scan.pdf");
+    expect(calls).toHaveLength(3);
+    expect(calls.map((call) => [call.ocrMode, call.pageStart, call.pageEnd])).toEqual([
+      ["full_page", 1, 4],
+      ["full_page", 5, 8],
+      ["full_page", 9, 9],
+    ]);
+    expect(parsed.blocks.map((block) => block.location.page)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(parsed.text).toBe(
+      Array.from({ length: 9 }, (_, index) => `page ${index + 1}`).join("\n\n"),
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it("uses one default-mode parse without page range when all pages have native text", async () => {
   const directory = mkdtempSync(join(tmpdir(), "docling-parser-"));
   const calls: any[] = [];
@@ -845,8 +888,8 @@ it("counts planned pages when a cached full-document result is partial", async (
   };
   const nativeText = {
     pageTextLengths: jest.fn().mockResolvedValue({
-      numPages: 5,
-      chars: new Map([1, 2, 3, 4, 5].map((page) => [page, 100])),
+      numPages: 4,
+      chars: new Map([1, 2, 3, 4].map((page) => [page, 100])),
     }),
   };
   try {
@@ -867,7 +910,7 @@ it("counts planned pages when a cached full-document result is partial", async (
     } as any);
     expect(client.parse).not.toHaveBeenCalled();
     expect(parsed.blocks).toHaveLength(3);
-    expect(snapshots.at(-1)).toMatchObject({ pages: 5, totalPages: 5 });
+    expect(snapshots.at(-1)).toMatchObject({ pages: 4, totalPages: 4 });
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

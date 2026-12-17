@@ -282,6 +282,7 @@ interface ParseRange {
 }
 
 const NATIVE_TEXT_MIN_CHARS = 20;
+const DEFAULT_PAGE_BATCH_SIZE = 4;
 
 function mergeParsedDocuments(parts: ParsedDocument[]): ParsedDocument {
   const blocks: ParsedBlock[] = [];
@@ -649,6 +650,11 @@ export class DoclingParser {
     return value === "default" || value === "full_page" ? value : "auto";
   }
 
+  private pageBatchSize(): number {
+    const value = Number(this.config.get("DOCLING_PAGE_BATCH_SIZE") || DEFAULT_PAGE_BATCH_SIZE);
+    return Number.isSafeInteger(value) && value > 0 ? value : DEFAULT_PAGE_BATCH_SIZE;
+  }
+
   private options(
     mode: "default" | "full_page",
     pageStart?: number,
@@ -670,7 +676,7 @@ export class DoclingParser {
     context?: ParseContext,
   ): Promise<{ ranges: ParseRange[]; totalPages?: number }> {
     const configured = this.configuredOcrMode();
-    if (configured !== "auto" || !this.nativeText) {
+    if (!this.nativeText) {
       return {
         ranges: [
           {
@@ -682,7 +688,32 @@ export class DoclingParser {
         ],
       };
     }
-    const stats = await this.nativeText.pageTextLengths(bytes, context?.signal);
+    let stats: { numPages: number; chars: Map<number, number> };
+    try {
+      stats = await this.nativeText.pageTextLengths(bytes, context?.signal);
+    } catch (error) {
+      if (context?.signal?.aborted || configured === "auto") throw error;
+      return {
+        ranges: [
+          {
+            start: 1,
+            end: 0,
+            mode: configured === "default" ? "default" : "full_page",
+            fullDocument: true,
+          },
+        ],
+      };
+    }
+    if (configured !== "auto") {
+      const ranges: ParseRange[] = [
+        {
+          start: 1,
+          end: stats.numPages,
+          mode: configured === "default" ? "default" : "full_page",
+        },
+      ];
+      return this.splitRanges(ranges, stats.numPages);
+    }
     const ranges: ParseRange[] = [];
     for (let page = 1; page <= stats.numPages; page++) {
       const mode: "default" | "full_page" =
@@ -692,8 +723,30 @@ export class DoclingParser {
       else ranges.push({ start: page, end: page, mode });
     }
     if (!ranges.length) ranges.push({ start: 1, end: 0, mode: "full_page", fullDocument: true });
-    if (ranges.length === 1) ranges[0].fullDocument = true;
-    return { ranges, totalPages: stats.numPages };
+    return this.splitRanges(ranges, stats.numPages);
+  }
+
+  private splitRanges(
+    ranges: ParseRange[],
+    totalPages: number,
+  ): { ranges: ParseRange[]; totalPages?: number } {
+    const batch = this.pageBatchSize();
+    const chunked: ParseRange[] = [];
+    for (const range of ranges) {
+      const pages = range.end - range.start + 1;
+      if (!range.fullDocument && range.end >= range.start && pages > batch) {
+        for (let start = range.start; start <= range.end; start += batch)
+          chunked.push({
+            start,
+            end: Math.min(range.end, start + batch - 1),
+            mode: range.mode,
+          });
+      } else {
+        chunked.push(range);
+      }
+    }
+    if (chunked.length === 1) chunked[0].fullDocument = true;
+    return { ranges: chunked, totalPages };
   }
 
   private async loadRange(
