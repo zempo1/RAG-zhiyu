@@ -494,6 +494,72 @@ it("logs Docling parse start and reports page progress after the document return
   }
 });
 
+it("forwards Docling page progress while parsing is still in flight", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "docling-parser-"));
+  let releaseParse!: () => void;
+  let parseCalled!: () => void;
+  const parseGate = new Promise<void>((resolve) => (releaseParse = resolve));
+  const parseStarted = new Promise<void>((resolve) => (parseCalled = resolve));
+  try {
+    const client = {
+      health: jest.fn().mockResolvedValue({
+        ready: true,
+        manifest: "manifest",
+        parserVersion: "docling-standard-v1",
+      }),
+      parse: jest.fn(async (...args: any[]) => {
+        const onProgress = args[4];
+        await onProgress?.({ stage: "waiting", completedPages: 0, totalPages: null });
+        await onProgress?.({ stage: "initializing", completedPages: 0, totalPages: null });
+        await onProgress?.({ stage: "parsing", completedPages: 1, totalPages: 2 });
+        parseCalled();
+        await parseGate;
+        await onProgress?.({ stage: "finishing", completedPages: 2, totalPages: 2 });
+        return rangeResult(1, 2);
+      }),
+    };
+    const parser = new DoclingParser(
+      new ConfigService({ DOCLING_CACHE_DIR: directory }),
+      client as any,
+    );
+    const snapshots: any[] = [];
+    const progress = jest.fn().mockResolvedValue(undefined);
+    const context = {
+      userId: 1,
+      documentId: 2,
+      versionId: 3,
+      progress: jest.fn(async (value) => {
+        snapshots.push(value);
+      }),
+    };
+    const running = parser.parseStructured(
+      Buffer.from("%PDF-1.4"),
+      "sample.pdf",
+      progress,
+      context as any,
+    );
+    await parseStarted;
+    expect(snapshots).toContainEqual(
+      expect.objectContaining({
+        pages: 1,
+        totalPages: 2,
+        doclingPhase: "parsing",
+      }),
+    );
+    expect(progress).toHaveBeenCalledWith(1, 2);
+    releaseParse();
+    await running;
+    expect(snapshots.at(-1)).toMatchObject({
+      pages: 2,
+      totalPages: 2,
+      doclingPhase: "finishing",
+    });
+    expect(progress).toHaveBeenLastCalledWith(2, 2);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it("passes Docling bytes and context to vision fallback and maps enrichment", async () => {
   const directory = mkdtempSync(join(tmpdir(), "docling-parser-"));
   const bytes = Buffer.from("%PDF-1.4");
