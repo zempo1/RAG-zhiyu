@@ -67,17 +67,22 @@
 
     <div class="sidebar-footer">
       <div class="user-info">
-        <el-avatar
+        <button
           v-if="!isCollapsed"
-          :size="32"
-          class="user-avatar"
-          :src="avatarUrl"
-          :icon="UserFilled"
-          :alt="`${username}的头像`"
-        />
-        <div class="user-details" v-show="!isCollapsed">
+          type="button"
+          class="profile-trigger"
+          aria-label="查看个人资料"
+          @click="changePasswordVisible = true"
+        >
+          <el-avatar
+            :size="32"
+            class="user-avatar"
+            :src="avatarUrl"
+            :icon="UserFilled"
+            :alt="`${username}的头像`"
+          />
           <span class="name">{{ username }}</span>
-        </div>
+        </button>
         <div class="user-actions">
           <el-dropdown
             ref="accountMenu"

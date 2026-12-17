@@ -287,6 +287,39 @@
 
       }
 
+      .profile-trigger {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex: 1;
+        min-width: 0;
+        padding: 4px 6px;
+        border: none;
+        border-radius: 8px;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        text-align: left;
+        cursor: pointer;
+        transition: background-color 0.2s;
+
+        &:hover {
+          background: var(--bg-hover);
+        }
+
+        &:focus-visible {
+          outline: 2px solid var(--primary-color, #409eff);
+          outline-offset: 2px;
+        }
+
+        .name {
+          font-size: 0.875rem;
+          font-weight: 500;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+      }
+
       .user-actions {
         display: flex;
         gap: 4px;

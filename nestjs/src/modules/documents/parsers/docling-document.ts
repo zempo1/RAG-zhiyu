@@ -13,6 +13,14 @@ export interface DoclingNodeEntry {
   node: DoclingNode;
 }
 
+export function isFurnitureNode(node: DoclingNode): boolean {
+  return (
+    node?.content_layer === "furniture" ||
+    node?.label === "page_header" ||
+    node?.label === "page_footer"
+  );
+}
+
 const clamp = (value: number) => Math.max(0, Math.min(1, value));
 
 export function doclingRefs(node: DoclingNode): string[] {

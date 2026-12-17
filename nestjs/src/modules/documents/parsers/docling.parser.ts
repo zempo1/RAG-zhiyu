@@ -27,6 +27,7 @@ import {
   doclingNodeLocations,
   doclingNodes,
   doclingPictureChildTexts,
+  isFurnitureNode,
 } from "./docling-document";
 
 interface Unit {
@@ -219,6 +220,54 @@ function applyTableGrids(
   units.splice(0, units.length, ...output);
 }
 
+const TERMINAL_PUNCTUATION = /[。！？.!?]$/;
+const LIST_MARKER = /^\s*(?:[（(]?\d+[）).、]|[一二三四五六七八九十]+[、）)]|[-•·●▪])/u;
+
+function joinContinuationText(left: string, right: string) {
+  const leftText = left.trimEnd();
+  const rightText = right.trimStart();
+  if (/[A-Za-z]-$/.test(leftText) && /^[a-z]/.test(rightText))
+    return leftText.slice(0, -1) + rightText;
+  if (/[A-Za-z0-9]$/.test(leftText) && /^[A-Za-z0-9]/.test(rightText))
+    return leftText + " " + rightText;
+  return leftText + rightText;
+}
+
+function canMergeCrossPageContinuation(previous: Unit, current: Unit): boolean {
+  if (
+    (previous.type !== "list" && previous.type !== "paragraph") ||
+    current.type !== "paragraph" ||
+    previous.contentType !== "native" ||
+    current.contentType !== "native" ||
+    previous.headingPath.join("\u0000") !== current.headingPath.join("\u0000") ||
+    !previous.locations.length ||
+    !current.locations.length
+  )
+    return false;
+  const previousLocation = previous.locations.at(-1)!;
+  const currentLocation = current.locations[0];
+  if (currentLocation.page !== previousLocation.page + 1) return false;
+  if (previousLocation.bbox[3] <= 0.7 || currentLocation.bbox[1] >= 0.3) return false;
+  if (Math.abs(currentLocation.bbox[0] - previousLocation.bbox[0]) > 0.05) return false;
+  if (TERMINAL_PUNCTUATION.test(previous.text.trim())) return false;
+  if (LIST_MARKER.test(current.text.trim())) return false;
+  return true;
+}
+
+function mergeCrossPageContinuations(units: Unit[]): void {
+  const output: Unit[] = [];
+  for (const unit of units) {
+    const previous = output.at(-1);
+    if (previous && canMergeCrossPageContinuation(previous, unit)) {
+      previous.text = joinContinuationText(previous.text, unit.text);
+      previous.locations.push(...unit.locations);
+      continue;
+    }
+    output.push(unit);
+  }
+  units.splice(0, units.length, ...output);
+}
+
 interface ParseRange {
   start: number;
   end: number;
@@ -289,7 +338,7 @@ export function mapDoclingDocument(
 
   const bodyTextValues = new Set<string>();
   for (const entry of ordered) {
-    if (entry.kind !== "text") continue;
+    if (entry.kind !== "text" || isFurnitureNode(entry.node)) continue;
     const value = String(entry.node.text ?? entry.node.orig ?? "").trim();
     if (value) bodyTextValues.add(value);
   }
@@ -301,6 +350,7 @@ export function mapDoclingDocument(
   let previousList: Unit | undefined;
   for (const entry of ordered) {
     const node = entry.node;
+    if (isFurnitureNode(node)) continue;
     const selfRef = String(node.self_ref || "");
     if (captionOwners.has(selfRef)) continue;
     const locations = doclingNodeLocations(node, pages);
@@ -463,6 +513,8 @@ export function mapDoclingDocument(
       if (nextIndex < index) index--;
     }
   }
+
+  mergeCrossPageContinuations(units);
 
   for (const [page, enrichment] of [...pageEnrichments.entries()].sort((a, b) => a[0] - b[0])) {
     const firstOnPage = units.find((unit) => unit.locations.some((location) => location.page === page));

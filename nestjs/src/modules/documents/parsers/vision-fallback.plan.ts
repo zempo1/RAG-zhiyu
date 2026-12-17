@@ -7,6 +7,7 @@ import {
   doclingNormalizeBox,
   doclingPictureChildTexts,
   doclingTableCells,
+  isFurnitureNode,
 } from "./docling-document";
 import { RegionBox } from "./parsed-document";
 import {
@@ -114,9 +115,8 @@ export function planVisionFallback(
   for (const entry of ordered) {
     if (entry.kind !== "text") continue;
     const node = entry.node;
-    if (node.content_layer === "furniture") continue;
+    if (isFurnitureNode(node)) continue;
     if (captionRefs.has(String(node.self_ref || ""))) continue;
-    if (node.label === "page_header" || node.label === "page_footer") continue;
     for (const location of provLocations(node, pages))
       addText(location.page, textValue(node));
   }
@@ -145,7 +145,7 @@ export function planVisionFallback(
   };
 
   for (const node of document.tables || []) {
-    if (node.content_layer === "furniture") continue;
+    if (isFurnitureNode(node)) continue;
     const caption = doclingCaptionText(node, nodes);
     const cells = doclingTableCells(node);
     for (const location of provLocations(node, pages)) {
@@ -154,7 +154,7 @@ export function planVisionFallback(
     }
   }
   for (const node of document.pictures || []) {
-    if (node.content_layer === "furniture") continue;
+    if (isFurnitureNode(node)) continue;
     const text = usablePictureText(node);
     for (const location of provLocations(node, pages)) addText(location.page, text);
   }
@@ -184,7 +184,7 @@ export function planVisionFallback(
   }
 
   for (const node of document.pictures || []) {
-    if (node.content_layer === "furniture") continue;
+    if (isFurnitureNode(node)) continue;
     const location = firstProv(node, pages);
     if (!location || provLocations(node, pages).some((item) => pageFallback.has(item.page)))
       continue;
@@ -204,7 +204,7 @@ export function planVisionFallback(
   }
 
   for (const node of document.tables || []) {
-    if (node.content_layer === "furniture") continue;
+    if (isFurnitureNode(node)) continue;
     const location = firstProv(node, pages);
     if (!location || provLocations(node, pages).some((item) => pageFallback.has(item.page)))
       continue;
@@ -219,7 +219,7 @@ export function planVisionFallback(
   }
 
   for (const node of document.texts || []) {
-    if (node.content_layer === "furniture" || node.label !== "formula") continue;
+    if (isFurnitureNode(node) || node.label !== "formula") continue;
     if (textValue(node)) continue;
     const location = firstProv(node, pages);
     if (!location || provLocations(node, pages).some((item) => pageFallback.has(item.page)))
