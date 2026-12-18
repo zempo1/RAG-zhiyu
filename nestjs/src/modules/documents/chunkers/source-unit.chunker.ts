@@ -3,7 +3,7 @@ import { ParsedBlock, ParsedDocument } from "../parsers/parsed-document";
 import { TokenizerService } from "../../embeddings/tokenizer.service";
 import { ModelProfile, SEMANTIC_CHUNKING_VERSION } from "../../embeddings/model-profile";
 import { budgetedContext, SemanticWindows } from "./semantic-windows";
-import { sliceSourceLocation } from "../parsers/pdf/layout/source-anchors";
+import { shiftSourceLocation, sliceSourceLocation } from "../parsers/pdf/layout/source-anchors";
 
 type Chunk = ParsedBlock & { retrievalMetadata: Record<string, unknown> };
 
@@ -30,15 +30,22 @@ export class SourceUnitChunker {
           ? (await tokenizer.windows(block.contextText, 96, 0, profile.tokenizer))[0]?.text || ""
           : "";
       const parts = await this.parts(block, tokenizer, profile, count, semantic);
-      const parentLocation = sliceSourceLocation(
-        block.location,
-        block.location.start,
-        block.location.end,
-        textOffset,
-      );
+      const contextParent = block.contextParent;
+      const parentLocation = contextParent
+        ? textOffset
+          ? shiftSourceLocation(contextParent.location, textOffset)
+          : contextParent.location
+        : sliceSourceLocation(
+            block.location,
+            block.location.start,
+            block.location.end,
+            textOffset,
+          );
       const parentId =
+        contextParent?.id ||
         block.location.sourceUnitId ||
         `${block.location.page ?? "legacy"}:${block.location.start}:${block.location.end}`;
+      const parentText = contextParent?.text ?? block.text;
       for (const part of parts) {
         if (!part.text.trim()) continue;
         const start = block.location.start + part.start;
@@ -68,7 +75,7 @@ export class SourceUnitChunker {
           location,
           retrievalMetadata: {
             parentId,
-            parentText: block.text,
+            parentText,
             parentLocation,
             embeddingText: context ? `${part.text}\n\n相关正文：\n${context}` : part.text,
             contextRanges: [],

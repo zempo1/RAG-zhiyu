@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DoclingParser,
+  linkCrossPartTables,
   mapDoclingDocument,
 } from "../src/modules/documents/parsers/docling.parser";
 
@@ -384,6 +385,7 @@ function pictureDocument() {
           { $ref: "#/texts/2" },
           { $ref: "#/texts/3" },
           { $ref: "#/texts/4" },
+          { $ref: "#/texts/5" },
         ],
       },
     ],
@@ -419,7 +421,7 @@ it("maps Docling paragraphs, lists, formulas, tables and pictures to SourceUnits
   expect(parsed.text.slice(paragraph.location.start, paragraph.location.end)).toBe(paragraph.text);
 });
 
-it("keeps a lead-in paragraph and its list items in one SourceUnit", () => {
+it("links a lead-in paragraph with its list without relying on punctuation", () => {
   const parsed = mapDoclingDocument(
     {
       pages: { "1": { page_no: 1, size: { width: 100, height: 200 } } },
@@ -430,7 +432,7 @@ it("keeps a lead-in paragraph and its list items in one SourceUnit", () => {
         {
           self_ref: "#/texts/0",
           label: "paragraph",
-          text: "第二十二条违反治安管理有下列情形之一的，从重处罚：",
+          text: "第二十二条违反治安管理有下列情形之一的，从重处罚",
           prov: prov(1, bbox(10, 180, 90, 170)),
         },
         {
@@ -452,12 +454,247 @@ it("keeps a lead-in paragraph and its list items in one SourceUnit", () => {
     },
     [{ page: 1, width: 100, height: 200 }],
   );
-  expect(parsed.blocks).toHaveLength(1);
-  expect(parsed.blocks[0].location.sourceUnitType).toBe("paragraph");
-  expect(parsed.blocks[0].text).toBe(
-    "第二十二条违反治安管理有下列情形之一的，从重处罚：\n（一）有较严重后果的；\n（二）教唆、胁迫、诱骗他人违反治安管理的；",
+  expect(parsed.blocks).toHaveLength(2);
+  expect(parsed.blocks.map((block) => block.location.sourceUnitType)).toEqual(["paragraph", "list"]);
+  expect(parsed.blocks[0].text).toBe("第二十二条违反治安管理有下列情形之一的，从重处罚");
+  expect(parsed.blocks[1].contextText).toBe(parsed.blocks[0].text);
+  expect(parsed.blocks[0].contextParent?.id).toBeTruthy();
+  expect(parsed.blocks[1].contextParent).toEqual(parsed.blocks[0].contextParent);
+  expect(parsed.blocks[0].contextParent?.text).toBe(
+    "第二十二条违反治安管理有下列情形之一的，从重处罚\n\n（一）有较严重后果的；\n（二）教唆、胁迫、诱骗他人违反治安管理的；",
   );
-  expect(parsed.blocks[0].location.locations).toHaveLength(3);
+  expect(parsed.blocks[0].contextParent?.location.start).toBe(
+    parsed.blocks[0].location.start,
+  );
+  expect(parsed.blocks[0].contextParent?.location.end).toBe(
+    parsed.blocks[1].location.end,
+  );
+  expect(parsed.blocks[0].contextParent?.location.anchors).toHaveLength(3);
+});
+
+it("does not group a heading-like single-item list with the preceding paragraph", () => {
+  const parsed = mapDoclingDocument(
+    {
+      pages: { "1": { page_no: 1, size: { width: 100, height: 200 } } },
+      body: { children: [{ $ref: "#/texts/0" }, { $ref: "#/texts/1" }] },
+      texts: [
+        {
+          self_ref: "#/texts/0",
+          label: "paragraph",
+          text: "这是上一节的说明文字。",
+          prov: prov(1, bbox(10, 180, 90, 170)),
+        },
+        {
+          self_ref: "#/texts/1",
+          label: "list_item",
+          text: "2. 下一节标题",
+          prov: prov(1, bbox(10, 160, 90, 150)),
+        },
+      ],
+      tables: [],
+      pictures: [],
+      groups: [],
+    },
+    [{ page: 1, width: 100, height: 200 }],
+  );
+  expect(parsed.blocks[1].location.sourceUnitType).toBe("list");
+  expect(parsed.blocks[1].contextParent).toBeUndefined();
+  expect(parsed.blocks[1].contextText).toBe("这是上一节的说明文字。");
+});
+
+it("continues a list across a decorative picture node", () => {
+  const parsed = mapDoclingDocument(
+    {
+      pages: { "1": { page_no: 1, size: { width: 100, height: 200 } } },
+      body: {
+        children: [
+          { $ref: "#/texts/0" },
+          { $ref: "#/pictures/0" },
+          { $ref: "#/texts/1" },
+        ],
+      },
+      texts: [
+        {
+          self_ref: "#/texts/0",
+          label: "list_item",
+          text: "（一）第一项；",
+          prov: prov(1, bbox(10, 180, 90, 170)),
+        },
+        {
+          self_ref: "#/texts/1",
+          label: "list_item",
+          text: "（二）第二项。",
+          prov: prov(1, bbox(10, 120, 90, 110)),
+        },
+      ],
+      tables: [],
+      pictures: [
+        {
+          self_ref: "#/pictures/0",
+          captions: [],
+          children: [],
+          prov: prov(1, bbox(10, 150, 90, 130)),
+        },
+      ],
+      groups: [],
+    },
+    [{ page: 1, width: 100, height: 200 }],
+  );
+  const list = parsed.blocks.find((block) => block.location.sourceUnitType === "list");
+  expect(list?.text).toBe("（一）第一项；\n（二）第二项。");
+  expect(list?.location.locations).toHaveLength(2);
+});
+
+it("keeps context across a running header mislabelled as a section header", () => {
+  const parsed = mapDoclingDocument(
+    {
+      pages: {
+        "1": { page_no: 1, size: { width: 100, height: 200 } },
+        "2": { page_no: 2, size: { width: 100, height: 200 } },
+      },
+      body: {
+        children: [
+          { $ref: "#/texts/0" },
+          { $ref: "#/texts/1" },
+          { $ref: "#/texts/2" },
+          { $ref: "#/texts/3" },
+          { $ref: "#/texts/4" },
+        ],
+      },
+      texts: [
+        {
+          self_ref: "#/texts/0",
+          label: "section_header",
+          level: 1,
+          text: "1. 鉴定意见",
+          prov: prov(1, bbox(10, 190, 90, 180)),
+        },
+        {
+          self_ref: "#/texts/1",
+          label: "paragraph",
+          text: "第九十八条具有下列情形之一的，应当进行重新鉴定",
+          prov: prov(1, bbox(10, 170, 90, 160)),
+        },
+        {
+          self_ref: "#/texts/2",
+          label: "section_header",
+          level: 1,
+          text: "更多内容请关注B站公考李致",
+          prov: prov(1, bbox(10, 195, 90, 190)),
+        },
+        {
+          self_ref: "#/texts/3",
+          label: "section_header",
+          level: 1,
+          text: "更多内容请关注B站公考李致",
+          prov: prov(2, bbox(10, 195, 90, 190)),
+        },
+        {
+          self_ref: "#/texts/4",
+          label: "list_item",
+          text: "（一）鉴定程序违法；",
+          prov: prov(2, bbox(10, 170, 90, 160)),
+        },
+        {
+          self_ref: "#/texts/5",
+          label: "list_item",
+          text: "（二）鉴定机构不具备资质；",
+          prov: prov(2, bbox(10, 150, 90, 140)),
+        },
+      ],
+      tables: [],
+      pictures: [],
+      groups: [],
+    },
+    [
+      { page: 1, width: 100, height: 200 },
+      { page: 2, width: 100, height: 200 },
+    ],
+  );
+  const paragraph = parsed.blocks.find((block) => block.location.sourceUnitType === "paragraph");
+  const list = parsed.blocks.find((block) => block.location.sourceUnitType === "list");
+  expect(paragraph?.location.headingPath).toEqual(["1. 鉴定意见"]);
+  expect(list?.location.headingPath).toEqual(["1. 鉴定意见"]);
+  expect(list?.contextParent?.id).toBe(paragraph?.contextParent?.id);
+  expect(parsed.blocks.some((block) => block.text === "更多内容请关注B站公考李致")).toBe(false);
+});
+
+it("groups a paragraph with a following table and exposes it as retrieval context", () => {
+  const parsed = mapDoclingDocument(
+    {
+      pages: { "1": { page_no: 1, size: { width: 100, height: 200 } } },
+      body: {
+        children: [{ $ref: "#/texts/0" }, { $ref: "#/tables/0" }],
+      },
+      texts: [
+        {
+          self_ref: "#/texts/0",
+          label: "paragraph",
+          text: "具体情形如下表",
+          prov: prov(1, bbox(10, 180, 90, 170)),
+        },
+      ],
+      tables: [
+        {
+          self_ref: "#/tables/0",
+          prov: prov(1, bbox(10, 160, 90, 100)),
+          data: {
+            num_rows: 2,
+            num_cols: 2,
+            table_cells: [
+              { start_row_offset_idx: 0, start_col_offset_idx: 0, text: "情形" },
+              { start_row_offset_idx: 0, start_col_offset_idx: 1, text: "处罚" },
+              { start_row_offset_idx: 1, start_col_offset_idx: 0, text: "较重" },
+              { start_row_offset_idx: 1, start_col_offset_idx: 1, text: "拘留" },
+            ],
+          },
+        },
+      ],
+      pictures: [],
+      groups: [],
+    },
+    [{ page: 1, width: 100, height: 200 }],
+  );
+  expect(parsed.blocks).toHaveLength(2);
+  expect(parsed.blocks[0].location.sourceUnitType).toBe("paragraph");
+  expect(parsed.blocks[1].location.sourceUnitType).toBe("table");
+  expect(parsed.blocks[1].contextText).toBe("具体情形如下表");
+  expect(parsed.blocks[1].contextParent?.id).toBe(parsed.blocks[0].contextParent?.id);
+});
+
+it("links a table split across two parse batches into one retrieval group", () => {
+  const firstText = "| 0期 | 原位癌 |\n| --- | --- |\n| ⅠA期 | T1，N0，M0 |";
+  const secondText = "|  | T3，N0，M0 |\n| --- | --- |\n| ⅢA期 | T1-3，N2，M0 |";
+  const firstBox = [0.075, 0.77, 0.697, 0.89] as [number, number, number, number];
+  const secondBox = [0.075, 0.086, 0.697, 0.229] as [number, number, number, number];
+  const block = (page: number, bbox: typeof firstBox, text: string, unit: string, start: number) => ({
+    text,
+    location: {
+      page,
+      paragraph: page,
+      heading: null,
+      start,
+      end: start + text.length,
+      contentType: "table" as const,
+      sourceUnitType: "table" as const,
+      sourceUnitId: unit,
+      locations: [{ page, bbox }],
+      anchorVersion: 1 as const,
+      anchors: [{ page, start, end: start + text.length, rects: [bbox], kind: "region" as const }],
+    },
+  });
+  const first = block(24, firstBox, firstText, "range-21-24:table", 0);
+  const second = block(25, secondBox, secondText, "range-25-28:table", firstText.length + 2);
+  const parsed = { text: `${firstText}\n\n${secondText}`, blocks: [first, second] };
+  linkCrossPartTables(parsed);
+  expect(first.location.sourceUnitType).toBe("table");
+  expect(second.location.sourceUnitType).toBe("table");
+  expect(first.contextParent?.id).toBeTruthy();
+  expect(second.contextParent).toEqual(first.contextParent);
+  expect(first.contextParent?.text).toContain("ⅠA期");
+  expect(first.contextParent?.text).toContain("ⅢA期");
+  expect(second.contextText).toBe(firstText);
+  expect(first.contextParent?.location.locations).toHaveLength(2);
 });
 
 it("keeps picture child text and nearby body text as figure retrieval context", () => {
@@ -715,6 +952,213 @@ function rangeResult(start: number, end: number) {
     },
   };
 }
+
+function pagedDocument(
+  pages: number[],
+  nodes: {
+    page: number;
+    label: string;
+    text: string;
+    bbox: ReturnType<typeof bbox>;
+    level?: number;
+    content_layer?: string;
+  }[],
+) {
+  const pageInfos = pages.map((page) => ({ page, width: 100, height: 100 }));
+  const texts = nodes.map((node, index) => ({
+    self_ref: `#/texts/${index}`,
+    label: node.label,
+    ...(node.level === undefined ? {} : { level: node.level }),
+    text: node.text,
+    content_layer: node.content_layer ?? "body",
+    prov: prov(node.page, node.bbox),
+  }));
+  return {
+    manifest: "manifest",
+    parserVersion: "docling-standard-v1",
+    pages: pageInfos,
+    document: {
+      pages: Object.fromEntries(
+        pageInfos.map((page) => [
+          String(page.page),
+          { page_no: page.page, size: { width: 100, height: 100 } },
+        ]),
+      ),
+      body: { children: texts.map((_, index) => ({ $ref: `#/texts/${index}` })) },
+      texts,
+      tables: [],
+      pictures: [],
+      groups: [],
+    },
+  };
+}
+
+async function parseBatches(results: Map<number, any>, totalPages: number) {
+  const directory = mkdtempSync(join(tmpdir(), "docling-parser-"));
+  const calls: any[] = [];
+  const client = {
+    health: jest.fn().mockResolvedValue({
+      ready: true,
+      manifest: "manifest",
+      parserVersion: "docling-standard-v1",
+    }),
+    parse: jest.fn(async (_bytes: Buffer, _filename: string, options: any) => {
+      calls.push(options);
+      const result = results.get(options.pageStart ?? 1);
+      if (!result) throw new Error(`unexpected range ${options.pageStart}-${options.pageEnd}`);
+      return result;
+    }),
+  };
+  const nativeText = {
+    pageTextLengths: jest.fn().mockResolvedValue({
+      numPages: totalPages,
+      chars: new Map(Array.from({ length: totalPages }, (_, index) => [index + 1, 100])),
+    }),
+  };
+  try {
+    const parser = new DoclingParser(
+      new ConfigService({ DOCLING_CACHE_DIR: directory }),
+      client as any,
+      undefined,
+      nativeText as any,
+    );
+    const parsed = await parser.parseStructured(Buffer.from("%PDF-1.4"), "sample.pdf");
+    return { parsed, calls, client };
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+it("keeps the active heading path across page batches", async () => {
+  const results = new Map<number, any>([
+    [
+      1,
+      pagedDocument(
+        [1, 2, 3, 4],
+        [
+          {
+            page: 1,
+            label: "section_header",
+            level: 1,
+            text: "第1章 植物",
+            bbox: bbox(10, 90, 90, 80),
+          },
+          {
+            page: 1,
+            label: "paragraph",
+            text: "正文",
+            bbox: bbox(10, 70, 90, 60),
+          },
+        ],
+      ),
+    ],
+    [
+      5,
+      pagedDocument(
+        [5],
+        [
+          {
+            page: 5,
+            label: "paragraph",
+            text: "续页内容",
+            bbox: bbox(10, 90, 90, 80),
+          },
+        ],
+      ),
+    ],
+  ]);
+  const { parsed, calls } = await parseBatches(results, 5);
+  expect(calls).toHaveLength(2);
+  const block = parsed.blocks.find((item) => item.text === "续页内容");
+  expect(block?.location.headingPath).toEqual(["第1章 植物"]);
+  expect(block?.location.heading).toBe("第1章 植物");
+});
+
+it("merges a continuation split across page batches", async () => {
+  const results = new Map<number, any>([
+    [
+      1,
+      pagedDocument(
+        [1, 2, 3, 4],
+        [
+          {
+            page: 4,
+            label: "list_item",
+            text: "是受光照强度变化的刺激产生",
+            bbox: bbox(10, 20, 90, 10),
+          },
+        ],
+      ),
+    ],
+    [
+      5,
+      pagedDocument(
+        [5],
+        [
+          {
+            page: 5,
+            label: "text",
+            text: "的紧张性运动。",
+            bbox: bbox(10, 90, 90, 80),
+          },
+        ],
+      ),
+    ],
+  ]);
+  const { parsed } = await parseBatches(results, 5);
+  const merged = parsed.blocks.find((item) => item.text.includes("刺激产生"));
+  expect(merged?.text).toBe("是受光照强度变化的刺激产生的紧张性运动。");
+  expect(merged?.location.locations?.map((location) => location.page)).toEqual([4, 5]);
+  expect(parsed.blocks.some((item) => item.text === "的紧张性运动。")).toBe(false);
+  for (const block of parsed.blocks)
+    expect(parsed.text.slice(block.location.start, block.location.end)).toBe(block.text);
+});
+
+it("links a lead-in paragraph with a list that starts in the next page batch", async () => {
+  const results = new Map<number, any>([
+    [
+      1,
+      pagedDocument(
+        [1, 2, 3, 4],
+        [
+          {
+            page: 4,
+            label: "paragraph",
+            text: "有下列情形之一的，从重处罚",
+            bbox: bbox(10, 20, 90, 10),
+          },
+        ],
+      ),
+    ],
+    [
+      5,
+      pagedDocument(
+        [5],
+        [
+          {
+            page: 5,
+            label: "list_item",
+            text: "（一）有较严重后果的；",
+            bbox: bbox(10, 90, 90, 80),
+          },
+          {
+            page: 5,
+            label: "list_item",
+            text: "（二）教唆、胁迫、诱骗他人违反治安管理的；",
+            bbox: bbox(10, 70, 90, 60),
+          },
+        ],
+      ),
+    ],
+  ]);
+  const { parsed } = await parseBatches(results, 5);
+  expect(parsed.blocks).toHaveLength(2);
+  expect(parsed.blocks[0].location.sourceUnitType).toBe("paragraph");
+  expect(parsed.blocks[1].location.sourceUnitType).toBe("list");
+  expect(parsed.blocks[1].contextText).toBe(parsed.blocks[0].text);
+  expect(parsed.blocks[1].contextParent?.id).toBe(parsed.blocks[0].contextParent?.id);
+  expect(parsed.blocks[0].contextParent?.text).toContain("（二）");
+});
 
 it("selects OCR mode per native-text page and merges range results", async () => {
   const directory = mkdtempSync(join(tmpdir(), "docling-parser-"));

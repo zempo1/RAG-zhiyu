@@ -371,6 +371,38 @@ it("stops actual calls at the per-document limit", async () => {
   expect(enrichments).toHaveLength(1);
 });
 
+it("keeps the per-document call limit across parse batches", async () => {
+  const firstImage = await solidPng("#000000");
+  const secondImage = await solidPng("#333333");
+  const renderer = {
+    open: jest.fn().mockResolvedValue({
+      render: jest.fn(async (page: number) => (page === 1 ? firstImage : secondImage)),
+      destroy: jest.fn().mockResolvedValue(undefined),
+    }),
+  } as any;
+  const llm = fakeLlm("限流文本");
+  const service = new VisionFallbackService(
+    config(directory, { VISION_FALLBACK_MAX_CALLS_PER_DOCUMENT: 1 }),
+    llm.llm,
+    renderer,
+  );
+  const budget = { calls: 0 };
+  const first = await service.enrich(result(docWithTwoPictures(), [1]), {
+    bytes: new Uint8Array([1]),
+    context: context(),
+    budget,
+  });
+  const second = await service.enrich(result(docWithTwoPictures(), [2]), {
+    bytes: new Uint8Array([1]),
+    context: context(),
+    budget,
+  });
+  expect(first).toHaveLength(1);
+  expect(second).toHaveLength(0);
+  expect(budget.calls).toBe(1);
+  expect(llm.complete).toHaveBeenCalledTimes(1);
+});
+
 it("fail-opens on model failure", async () => {
   const renderer = fakeRenderer(await solidPng("#000000"));
   const complete = jest.fn().mockRejectedValue(new Error("network unavailable"));

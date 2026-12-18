@@ -23,6 +23,7 @@ DOCLING_PAGE_BATCH_SIZE=4       # 大文档按页分批调用 Docling，限制 2
 - 解析结果按 PDF hash + 解析选项 + manifest 缓存；Docling 模型缓存使用 `HF_HOME`（离线部署需预先准备）。
 - 默认 `auto`：按页检测 PDF 原生文本层，有原生文本的页面用 `default`（保留原生文字，避免整页 OCR 丢失数字/表格短文本），无原生文本的扫描页用 `full_page` 保证整页召回；可通过 `DOCLING_OCR_MODE` 显式覆盖。
 - 原生 PDF 的表格会优先用 PDF.js 检测矢量边框重建行列；即使 Docling 把续表拆成普通段落，也能恢复完整行。相邻页的表格若前页底部、后页顶部且列宽/列数一致，会合并为同一 table SourceUnit，`locations` 和 `anchors` 同时覆盖两页，引用高亮两页。
+- `DOCLING_PAGE_BATCH_SIZE` 只限制 Docling 单次调用的页数；NestJS 在所有批次结果返回后统一构建 SourceUnit，保留跨批次的标题层级、跨页续行、跨页表格合并和段落与列表/表格/图片的上下文组。视觉兜底的实际调用上限仍按整份文档累计。
 
 ## 解析进度
 

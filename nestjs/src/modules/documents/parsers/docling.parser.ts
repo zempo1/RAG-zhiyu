@@ -9,6 +9,7 @@ import {
   ParsedDocument,
   PdfSourceAnchor,
   RegionBox,
+  SourceLocation,
   SourceUnitLocation,
   SourceUnitType,
 } from "./parsed-document";
@@ -24,7 +25,6 @@ import { VisionEnrichment } from "./vision-fallback.types";
 import { VisionFallbackService } from "./vision-fallback.service";
 import { PdfTextLayer } from "./pdf/pdf-text-layer";
 import { PdfTableGrid, PdfTableGridService } from "./pdf/pdf-table-grid";
-import { shiftSourceLocation } from "./pdf/layout/source-anchors";
 import {
   DoclingNode,
   DoclingPageInfo,
@@ -48,6 +48,11 @@ interface Unit {
   formula?: ParsedBlock["location"]["formula"];
   tableRows?: string[][];
   tableCaption?: string;
+  listItems?: number;
+}
+
+interface DoclingMapState {
+  headingStack: { level: number; text: string }[];
 }
 
 function tableMatrix(node: DoclingNode): string[][] {
@@ -242,7 +247,8 @@ function joinContinuationText(left: string, right: string) {
 function canMergeCrossPageContinuation(previous: Unit, current: Unit): boolean {
   if (
     (previous.type !== "list" && previous.type !== "paragraph") ||
-    current.type !== "paragraph" ||
+    (current.type !== "paragraph" &&
+      !(current.type === "list" && previous.type === "list")) ||
     previous.contentType !== "native" ||
     current.contentType !== "native" ||
     previous.headingPath.join("\u0000") !== current.headingPath.join("\u0000") ||
@@ -267,6 +273,9 @@ function mergeCrossPageContinuations(units: Unit[]): void {
     if (previous && canMergeCrossPageContinuation(previous, unit)) {
       previous.text = joinContinuationText(previous.text, unit.text);
       previous.locations.push(...unit.locations);
+      if (previous.type === "list" && unit.type === "list")
+        previous.listItems =
+          (previous.listItems ?? 0) + Math.max(0, (unit.listItems ?? 1) - 1);
       continue;
     }
     output.push(unit);
@@ -274,220 +283,7 @@ function mergeCrossPageContinuations(units: Unit[]): void {
   units.splice(0, units.length, ...output);
 }
 
-interface ParseRange {
-  start: number;
-  end: number;
-  mode: "default" | "full_page";
-  fullDocument?: boolean;
-}
-
-const NATIVE_TEXT_MIN_CHARS = 20;
-const DEFAULT_PAGE_BATCH_SIZE = 4;
-
-function mergeParsedDocuments(parts: ParsedDocument[]): ParsedDocument {
-  const blocks: ParsedBlock[] = [];
-  let text = "";
-  for (const part of parts) {
-    if (!part.blocks.length) continue;
-    const offset = text ? text.length + 2 : 0;
-    for (const block of part.blocks)
-      blocks.push({ ...block, location: shiftSourceLocation(block.location, offset) });
-    text = text ? `${text}\n\n${part.text}` : part.text;
-  }
-  return { text, blocks };
-}
-
-export function mapDoclingDocument(
-  document: DoclingNode,
-  pagesInput: DoclingPageInfo[],
-  enrichmentsInput: VisionEnrichment[] = [],
-  sourceUnitPrefix = "",
-  tableGrids?: Map<number, PdfTableGrid[]>,
-): ParsedDocument {
-  const pages = new Map<number, DoclingPageInfo>();
-  for (const page of pagesInput) pages.set(Number(page.page), page);
-  const docPages = document.pages || {};
-  for (const [key, value] of Object.entries<any>(docPages)) {
-    const page = Number(value?.page_no ?? key);
-    if (!pages.has(page))
-      pages.set(page, {
-        page,
-        width: Number(value?.size?.width || 0),
-        height: Number(value?.size?.height || 0),
-      });
-  }
-  const nodes = doclingNodes(document);
-  const enrichments = enrichmentsInput.filter((enrichment) => enrichment.text.trim());
-  const pictureEnrichments = new Map<string, VisionEnrichment>();
-  const tableEnrichments = new Map<string, VisionEnrichment>();
-  const formulaEnrichments = new Map<string, VisionEnrichment>();
-  const pageEnrichments = new Map<number, VisionEnrichment>();
-  for (const enrichment of enrichments) {
-    if (enrichment.kind === "page") {
-      pageEnrichments.set(enrichment.page, enrichment);
-      continue;
-    }
-    if (!enrichment.targetRef) continue;
-    if (enrichment.kind === "picture") pictureEnrichments.set(enrichment.targetRef, enrichment);
-    else if (enrichment.kind === "table") tableEnrichments.set(enrichment.targetRef, enrichment);
-    else if (enrichment.kind === "formula")
-      formulaEnrichments.set(enrichment.targetRef, enrichment);
-  }
-
-  const captionOwners = new Map<string, DoclingNode>();
-  for (const kind of ["texts", "tables", "pictures"]) {
-    for (const node of document[kind] || [])
-      for (const caption of node?.captions || [])
-        if (typeof caption?.$ref === "string") captionOwners.set(caption.$ref, node);
-  }
-  const captionText = (owner: DoclingNode): string => doclingCaptionText(owner, nodes);
-  const ordered = doclingBodyOrder(document, nodes);
-
-  const bodyTextValues = new Set<string>();
-  for (const entry of ordered) {
-    if (entry.kind !== "text" || isFurnitureNode(entry.node)) continue;
-    const value = String(entry.node.text ?? entry.node.orig ?? "").trim();
-    if (value) bodyTextValues.add(value);
-  }
-  const childTexts = (node: DoclingNode): string[] =>
-    doclingPictureChildTexts(node, nodes, bodyTextValues);
-
-  const headingStack: { level: number; text: string }[] = [];
-  const units: Unit[] = [];
-  let previousList: Unit | undefined;
-  for (const entry of ordered) {
-    const node = entry.node;
-    if (isFurnitureNode(node)) continue;
-    const selfRef = String(node.self_ref || "");
-    if (captionOwners.has(selfRef)) continue;
-    const locations = doclingNodeLocations(node, pages);
-    const headingPath = headingStack.map((item) => item.text);
-    if (entry.kind === "text") {
-      const label = String(node.label || "paragraph");
-      const formulaEnrichment = formulaEnrichments.get(selfRef);
-      const text =
-        String(node.text ?? node.orig ?? "").trim() || formulaEnrichment?.text.trim() || "";
-      if (!text) continue;
-      if (label === "section_header") {
-        const level = Math.max(1, Number(node.level || 1));
-        while (headingStack.length && headingStack.at(-1)!.level >= level) headingStack.pop();
-        headingStack.push({ level, text });
-        previousList = undefined;
-        units.push({
-          id: `${sourceUnitPrefix}docling:${selfRef}`,
-          type: "heading",
-          text,
-          locations,
-          headingPath: headingStack.map((item) => item.text),
-          contentType: "native",
-          structure: "heading",
-        });
-        continue;
-      }
-      if (label === "list_item") {
-        const heading = headingStack.map((item) => item.text);
-        if (
-          previousList &&
-          previousList.headingPath.join("\u0000") === heading.join("\u0000")
-        ) {
-          previousList.text += "\n" + text;
-          previousList.locations.push(...locations);
-          continue;
-        }
-        const previousUnit = units.at(-1);
-        if (
-          previousUnit?.type === "paragraph" &&
-          previousUnit.headingPath.join("\u0000") === heading.join("\u0000") &&
-          /[：:]\s*$/.test(previousUnit.text)
-        ) {
-          // Keep a lead-in paragraph and its list together so retrieval and the
-          // model see "第二十二条 ... 从重处罚：" together with the listed items.
-          previousUnit.text += "\n" + text;
-          previousUnit.locations.push(...locations);
-          previousList = previousUnit;
-          continue;
-        }
-        previousList = {
-          id: `${sourceUnitPrefix}docling:${selfRef}`,
-          type: "list",
-          text,
-          locations: [...locations],
-          headingPath: heading,
-          contentType: "native",
-          structure: "list-item",
-        };
-        units.push(previousList);
-        continue;
-      }
-      previousList = undefined;
-      if (label === "formula") {
-        units.push({
-          id: `${sourceUnitPrefix}docling:${selfRef}`,
-          type: "formula",
-          text,
-          locations,
-          headingPath,
-          contentType: "formula",
-          structure: "formula",
-          formula: {
-            latex: text,
-            transcription: text,
-            status: formulaEnrichment ? "uncertain" : "verified",
-          },
-        });
-        continue;
-      }
-      units.push({
-        id: `${sourceUnitPrefix}docling:${selfRef}`,
-        type: "paragraph",
-        text,
-        locations,
-        headingPath,
-        contentType: "native",
-      });
-      continue;
-    }
-    previousList = undefined;
-    if (entry.kind === "table") {
-      const caption = captionText(node);
-      const tableEnrichment = tableEnrichments.get(selfRef);
-      const rows = tableEnrichment ? [] : tableMatrix(node);
-      const markdown = tableEnrichment
-        ? tableEnrichment.text.trim()
-        : rows.length
-          ? tableMarkdownFromRows(rows)
-          : tableMarkdown(node);
-      units.push({
-        id: `${sourceUnitPrefix}docling:${selfRef}`,
-        type: "table",
-        text: caption ? caption + "\n\n" + markdown : markdown,
-        locations,
-        headingPath,
-        contentType: "table",
-        structure: "table",
-        ...(rows.length ? { tableRows: rows, tableCaption: caption } : {}),
-      });
-      continue;
-    }
-    const caption = captionText(node);
-    const pictureEnrichment = pictureEnrichments.get(selfRef);
-    const pictureText = pictureEnrichment
-      ? caption
-        ? caption + "\n" + pictureEnrichment.text.trim()
-        : pictureEnrichment.text.trim()
-      : [caption, ...childTexts(node)].filter(Boolean).join("\n");
-    units.push({
-      id: `${sourceUnitPrefix}docling:${selfRef}`,
-      type: "figure",
-      text: pictureText || "[图片]",
-      locations,
-      headingPath,
-      contentType: "figure",
-    });
-  }
-
-  applyTableGrids(units, pages, tableGrids);
-
+function mergeAdjacentTables(units: Unit[]): void {
   for (let index = 0; index < units.length; index++) {
     const previous = units[index];
     if (previous.type !== "table" || !previous.tableRows?.length) continue;
@@ -533,7 +329,293 @@ export function mapDoclingDocument(
       if (nextIndex < index) index--;
     }
   }
+}
 
+interface ParseRange {
+  start: number;
+  end: number;
+  mode: "default" | "full_page";
+  fullDocument?: boolean;
+}
+
+const NATIVE_TEXT_MIN_CHARS = 20;
+const DEFAULT_PAGE_BATCH_SIZE = 4;
+
+function markdownColumnCount(text: string): number {
+  const row = text
+    .split("\n")
+    .find((line) => line.includes("|") && !/^\s*\|?\s*:?-+/.test(line));
+  if (!row) return 0;
+  return Math.max(0, row.split("|").length - 2);
+}
+
+function tableContinuation(previous: ParsedBlock, next: ParsedBlock): boolean {
+  if (
+    previous.location.sourceUnitType !== "table" ||
+    next.location.sourceUnitType !== "table"
+  )
+    return false;
+  const previousLocation = previous.location.locations?.at(-1);
+  const nextLocation = next.location.locations?.[0];
+  if (!previousLocation || !nextLocation) return false;
+  if (nextLocation.page !== previousLocation.page + 1) return false;
+  if (previousLocation.bbox[3] < 0.7 || nextLocation.bbox[1] > 0.3) return false;
+  if (
+    Math.abs(previousLocation.bbox[0] - nextLocation.bbox[0]) > 0.05 ||
+    Math.abs(previousLocation.bbox[2] - nextLocation.bbox[2]) > 0.05
+  )
+    return false;
+  const previousColumns = markdownColumnCount(previous.text);
+  const nextColumns = markdownColumnCount(next.text);
+  return !previousColumns || !nextColumns || previousColumns === nextColumns;
+}
+
+/**
+ * Page batching parses ranges independently, so a table spanning a batch
+ * boundary arrives as two adjacent table blocks. Link the chain into one
+ * retrieval group so either half expands to the complete table.
+ */
+export function linkCrossPartTables(parsed: ParsedDocument): void {
+  const blocks = parsed.blocks;
+  for (let index = 0; index < blocks.length; ) {
+    if (blocks[index].location.sourceUnitType !== "table") {
+      index++;
+      continue;
+    }
+    const group = [blocks[index]];
+    let cursor = index;
+    while (cursor + 1 < blocks.length && tableContinuation(blocks[cursor], blocks[cursor + 1])) {
+      cursor++;
+      group.push(blocks[cursor]);
+    }
+    if (group.length > 1) {
+      const first = group[0];
+      const last = group[group.length - 1];
+      const groupId = `table-context:${first.location.sourceUnitId}:${last.location.sourceUnitId}`;
+      const groupText = group.map((block) => block.text).join("\n\n");
+      const groupLocation: SourceLocation = {
+        ...first.location,
+        sourceUnitId: groupId,
+        start: first.location.start,
+        end: last.location.end,
+        ...(group.some((block) => block.location.anchors)
+          ? {
+              anchorVersion: 1 as const,
+              anchors: group.flatMap((block) => block.location.anchors || []),
+            }
+          : {}),
+        locations: group.flatMap((block) => block.location.locations || []),
+      };
+      const contextParent = { id: groupId, text: groupText, location: groupLocation };
+      for (const block of group) block.contextParent = contextParent;
+      for (const block of group.slice(1)) {
+        if (!block.contextText) block.contextText = first.text;
+      }
+    }
+    index = cursor + 1;
+  }
+}
+
+function mapDoclingUnits(
+  document: DoclingNode,
+  pagesInput: DoclingPageInfo[],
+  enrichmentsInput: VisionEnrichment[] = [],
+  sourceUnitPrefix = "",
+  tableGrids?: Map<number, PdfTableGrid[]>,
+  state?: DoclingMapState,
+): Unit[] {
+  const pages = new Map<number, DoclingPageInfo>();
+  for (const page of pagesInput) pages.set(Number(page.page), page);
+  const docPages = document.pages || {};
+  for (const [key, value] of Object.entries<any>(docPages)) {
+    const page = Number(value?.page_no ?? key);
+    if (!pages.has(page))
+      pages.set(page, {
+        page,
+        width: Number(value?.size?.width || 0),
+        height: Number(value?.size?.height || 0),
+      });
+  }
+  const nodes = doclingNodes(document);
+  const enrichments = enrichmentsInput.filter((enrichment) => enrichment.text.trim());
+  const pictureEnrichments = new Map<string, VisionEnrichment>();
+  const tableEnrichments = new Map<string, VisionEnrichment>();
+  const formulaEnrichments = new Map<string, VisionEnrichment>();
+  const pageEnrichments = new Map<number, VisionEnrichment>();
+  for (const enrichment of enrichments) {
+    if (enrichment.kind === "page") {
+      pageEnrichments.set(enrichment.page, enrichment);
+      continue;
+    }
+    if (!enrichment.targetRef) continue;
+    if (enrichment.kind === "picture") pictureEnrichments.set(enrichment.targetRef, enrichment);
+    else if (enrichment.kind === "table") tableEnrichments.set(enrichment.targetRef, enrichment);
+    else if (enrichment.kind === "formula")
+      formulaEnrichments.set(enrichment.targetRef, enrichment);
+  }
+
+  const captionOwners = new Map<string, DoclingNode>();
+  for (const kind of ["texts", "tables", "pictures"]) {
+    for (const node of document[kind] || [])
+      for (const caption of node?.captions || [])
+        if (typeof caption?.$ref === "string") captionOwners.set(caption.$ref, node);
+  }
+  const captionText = (owner: DoclingNode): string => doclingCaptionText(owner, nodes);
+  const ordered = doclingBodyOrder(document, nodes);
+  const headingPages = new Map<string, Set<number>>();
+  for (const entry of ordered) {
+    if (entry.kind !== "text" || String(entry.node.label || "") !== "section_header") continue;
+    const value = String(entry.node.text ?? entry.node.orig ?? "").trim();
+    if (!value) continue;
+    const page = doclingNodeLocations(entry.node, pages)[0]?.page;
+    if (page === undefined) continue;
+    const pagesForText = headingPages.get(value) ?? new Set<number>();
+    pagesForText.add(page);
+    headingPages.set(value, pagesForText);
+  }
+  const repeatedHeadings = new Set(
+    [...headingPages.entries()]
+      .filter(([, pagesForText]) => pagesForText.size > 1)
+      .map(([value]) => value),
+  );
+
+  const bodyTextValues = new Set<string>();
+  for (const entry of ordered) {
+    if (entry.kind !== "text" || isFurnitureNode(entry.node)) continue;
+    const value = String(entry.node.text ?? entry.node.orig ?? "").trim();
+    if (value) bodyTextValues.add(value);
+  }
+  const childTexts = (node: DoclingNode): string[] =>
+    doclingPictureChildTexts(node, nodes, bodyTextValues);
+
+  const headingStack = state?.headingStack ?? [];
+  const units: Unit[] = [];
+  let previousList: Unit | undefined;
+  for (const entry of ordered) {
+    const node = entry.node;
+    if (isFurnitureNode(node)) continue;
+    const selfRef = String(node.self_ref || "");
+    if (captionOwners.has(selfRef)) continue;
+    const locations = doclingNodeLocations(node, pages);
+    const headingPath = headingStack.map((item) => item.text);
+    if (entry.kind === "text") {
+      const label = String(node.label || "paragraph");
+      const formulaEnrichment = formulaEnrichments.get(selfRef);
+      const text =
+        String(node.text ?? node.orig ?? "").trim() || formulaEnrichment?.text.trim() || "";
+      if (!text) continue;
+      if (label === "section_header") {
+        // Running headers are sometimes labelled section_header by Docling.
+        if (repeatedHeadings.has(text)) continue;
+        const level = Math.max(1, Number(node.level || 1));
+        while (headingStack.length && headingStack.at(-1)!.level >= level) headingStack.pop();
+        headingStack.push({ level, text });
+        previousList = undefined;
+        units.push({
+          id: `${sourceUnitPrefix}docling:${selfRef}`,
+          type: "heading",
+          text,
+          locations,
+          headingPath: headingStack.map((item) => item.text),
+          contentType: "native",
+          structure: "heading",
+        });
+        continue;
+      }
+      if (label === "list_item") {
+        const heading = headingStack.map((item) => item.text);
+        if (
+          previousList &&
+          previousList.headingPath.join("\u0000") === heading.join("\u0000")
+        ) {
+          previousList.text += "\n" + text;
+          previousList.locations.push(...locations);
+          previousList.listItems = (previousList.listItems ?? 0) + 1;
+          continue;
+        }
+        previousList = {
+          id: `${sourceUnitPrefix}docling:${selfRef}`,
+          type: "list",
+          text,
+          locations: [...locations],
+          headingPath: heading,
+          contentType: "native",
+          structure: "list-item",
+          listItems: 1,
+        };
+        units.push(previousList);
+        continue;
+      }
+      previousList = undefined;
+      if (label === "formula") {
+        units.push({
+          id: `${sourceUnitPrefix}docling:${selfRef}`,
+          type: "formula",
+          text,
+          locations,
+          headingPath,
+          contentType: "formula",
+          structure: "formula",
+          formula: {
+            latex: text,
+            transcription: text,
+            status: formulaEnrichment ? "uncertain" : "verified",
+          },
+        });
+        continue;
+      }
+      units.push({
+        id: `${sourceUnitPrefix}docling:${selfRef}`,
+        type: "paragraph",
+        text,
+        locations,
+        headingPath,
+        contentType: "native",
+      });
+      continue;
+    }
+    if (entry.kind === "table") {
+      previousList = undefined;
+      const caption = captionText(node);
+      const tableEnrichment = tableEnrichments.get(selfRef);
+      const rows = tableEnrichment ? [] : tableMatrix(node);
+      const markdown = tableEnrichment
+        ? tableEnrichment.text.trim()
+        : rows.length
+          ? tableMarkdownFromRows(rows)
+          : tableMarkdown(node);
+      units.push({
+        id: `${sourceUnitPrefix}docling:${selfRef}`,
+        type: "table",
+        text: caption ? caption + "\n\n" + markdown : markdown,
+        locations,
+        headingPath,
+        contentType: "table",
+        structure: "table",
+        ...(rows.length ? { tableRows: rows, tableCaption: caption } : {}),
+      });
+      continue;
+    }
+    const caption = captionText(node);
+    const pictureEnrichment = pictureEnrichments.get(selfRef);
+    const pictureText = pictureEnrichment
+      ? caption
+        ? caption + "\n" + pictureEnrichment.text.trim()
+        : pictureEnrichment.text.trim()
+      : [caption, ...childTexts(node)].filter(Boolean).join("\n");
+    if (pictureText.trim() && pictureText.trim() !== "[图片]") previousList = undefined;
+    units.push({
+      id: `${sourceUnitPrefix}docling:${selfRef}`,
+      type: "figure",
+      text: pictureText || "[图片]",
+      locations,
+      headingPath,
+      contentType: "figure",
+    });
+  }
+
+  applyTableGrids(units, pages, tableGrids);
+  mergeAdjacentTables(units);
   mergeCrossPageContinuations(units);
 
   for (const [page, enrichment] of [...pageEnrichments.entries()].sort((a, b) => a[0] - b[0])) {
@@ -590,7 +672,12 @@ export function mapDoclingDocument(
     if (best) unit.contextText = best.text;
   }
 
+  return units;
+}
+
+function buildParsedDocument(units: Unit[]): ParsedDocument {
   const blocks: ParsedBlock[] = [];
+  const blockUnits: { unit: Unit; block: ParsedBlock }[] = [];
   let offset = 0;
   for (const unit of units) {
     const text = unit.text.trim();
@@ -616,7 +703,7 @@ export function mapDoclingDocument(
             : "region",
     }));
     const heading = unit.headingPath.at(-1) ?? null;
-    blocks.push({
+    const block: ParsedBlock = {
       text,
       ...(unit.structure ? { structure: unit.structure } : {}),
       ...(unit.contextText ? { contextText: unit.contextText } : {}),
@@ -635,11 +722,90 @@ export function mapDoclingDocument(
         anchors,
         ...(unit.formula ? { formula: unit.formula } : {}),
       },
-    });
+    };
+    blocks.push(block);
+    blockUnits.push({ unit, block });
     offset = end;
   }
+
+  const meaningfulDependent = (unit: Unit) => {
+    if (unit.type === "list") return (unit.listItems ?? 0) >= 2;
+    if (unit.type === "table") return Boolean(unit.text.trim());
+    if (unit.type === "figure") {
+      const value = unit.text.trim();
+      return Boolean(value) && value !== "[图片]";
+    }
+    return false;
+  };
+  // Link a paragraph with the list/table/figure blocks that directly follow it
+  // in the same section, independent of punctuation. The group is used as the
+  // retrieval parent so any member brings the complete context into evidence.
+  for (let index = 0; index < blockUnits.length; index++) {
+    const { unit, block } = blockUnits[index];
+    if (unit.type !== "paragraph") continue;
+    let end = index + 1;
+    while (end < blockUnits.length) {
+      const next = blockUnits[end];
+      if (next.unit.headingPath.join("\u0000") !== unit.headingPath.join("\u0000")) break;
+      if (!["list", "table", "figure"].includes(next.unit.type)) break;
+      if (!meaningfulDependent(next.unit)) break;
+      end++;
+    }
+    if (end === index + 1) continue;
+    const group = blockUnits.slice(index, end);
+    const firstLocation = group[0].block.location;
+    const lastLocation = group[group.length - 1].block.location;
+    const groupId = `context:${firstLocation.sourceUnitId}:${lastLocation.sourceUnitId}`;
+    const groupText = group.map((item) => item.block.text).join("\n\n");
+    const groupLocation: SourceLocation = {
+      ...firstLocation,
+      sourceUnitId: groupId,
+      start: firstLocation.start,
+      end: lastLocation.end,
+      ...(group.some((item) => item.block.location.anchors)
+        ? {
+            anchorVersion: 1 as const,
+            anchors: group.flatMap((item) => item.block.location.anchors || []),
+          }
+        : {}),
+      locations: group.flatMap((item) => item.block.location.locations || []),
+    };
+    for (const item of group)
+      item.block.contextParent = { id: groupId, text: groupText, location: groupLocation };
+    for (const item of group.slice(1)) {
+      if (!item.block.contextText) item.block.contextText = block.text;
+    }
+    index = end - 1;
+  }
+  // Blocks that are not part of a group still get the immediately preceding
+  // paragraph as retrieval context (for example a one-item list or a table).
+  for (let index = 1; index < blockUnits.length; index++) {
+    const { unit, block } = blockUnits[index];
+    if (!["list", "table", "figure"].includes(unit.type) || block.contextText) continue;
+    if (unit.type === "figure" && block.text.trim() === "[图片]") continue;
+    const previous = blockUnits[index - 1];
+    if (
+      previous.unit.type === "paragraph" &&
+      previous.unit.headingPath.join("\u0000") === unit.headingPath.join("\u0000")
+    )
+      block.contextText = previous.block.text;
+  }
+
   const text = blocks.map((block) => block.text).join("\n\n");
   return { text, blocks };
+}
+
+export function mapDoclingDocument(
+  document: DoclingNode,
+  pagesInput: DoclingPageInfo[],
+  enrichmentsInput: VisionEnrichment[] = [],
+  sourceUnitPrefix = "",
+  tableGrids?: Map<number, PdfTableGrid[]>,
+  state?: DoclingMapState,
+): ParsedDocument {
+  return buildParsedDocument(
+    mapDoclingUnits(document, pagesInput, enrichmentsInput, sourceUnitPrefix, tableGrids, state),
+  );
 }
 
 @Injectable()
@@ -838,7 +1004,9 @@ export class DoclingParser {
         );
       }
     }
-    const parts: ParsedDocument[] = [];
+    const units: Unit[] = [];
+    const mapState: DoclingMapState = { headingStack: [] };
+    const visionBudget = { calls: 0 };
     let pageCount = plan.totalPages ?? 0;
     const tracker = new DoclingPageProgressTracker(plan.totalPages);
     const reportCounts = async (counts: DoclingProgressCounts) => {
@@ -879,7 +1047,12 @@ export class DoclingParser {
         : range.end - range.start + 1;
       await reportCounts(tracker.finishRange(requestedPages));
       const enrichments = this.visionFallback
-        ? await this.visionFallback.enrich(result, { bytes, context, filename })
+        ? await this.visionFallback.enrich(result, {
+            bytes,
+            context,
+            filename,
+            budget: visionBudget,
+          })
         : [];
       await context?.guard?.();
       totalTexts += result.document?.texts?.length || 0;
@@ -887,11 +1060,21 @@ export class DoclingParser {
       totalPictures += result.document?.pictures?.length || 0;
       totalEnrichments += enrichments.length;
       const prefix = plan.ranges.length > 1 ? `range-${range.start}-${range.end}:` : "";
-      parts.push(
-        mapDoclingDocument(result.document, result.pages, enrichments, prefix, tableGrids),
+      units.push(
+        ...mapDoclingUnits(
+          result.document,
+          result.pages,
+          enrichments,
+          prefix,
+          tableGrids,
+          mapState,
+        ),
       );
     }
-    const parsed = parts.length === 1 ? parts[0] : mergeParsedDocuments(parts);
+    mergeAdjacentTables(units);
+    mergeCrossPageContinuations(units);
+    const parsed = buildParsedDocument(units);
+    if (plan.ranges.length > 1) linkCrossPartTables(parsed);
     await context?.guard?.();
     const pageTotal = Math.max(1, pageCount);
     await progress?.(pageTotal, pageTotal);

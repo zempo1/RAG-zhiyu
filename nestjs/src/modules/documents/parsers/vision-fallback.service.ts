@@ -59,7 +59,12 @@ export class VisionFallbackService {
 
   async enrich(
     result: DoclingParseResult,
-    input: { bytes: Uint8Array; context?: ParseContext; filename?: string },
+    input: {
+      bytes: Uint8Array;
+      context?: ParseContext;
+      filename?: string;
+      budget?: { calls: number };
+    },
   ): Promise<VisionEnrichment[]> {
     const started = Date.now();
     const context = input.context;
@@ -141,7 +146,8 @@ export class VisionFallbackService {
       );
       return [];
     }
-    let calls = 0;
+    const usedBefore = input.budget?.calls ?? 0;
+    let calls = usedBefore;
     let done = 0;
     let cacheHits = 0;
     let failures = 0;
@@ -396,6 +402,7 @@ export class VisionFallbackService {
           continue;
         }
         calls++;
+        if (input.budget) input.budget.calls = calls;
         launch(candidate, image);
       }
       if (!stopError) {
@@ -415,7 +422,7 @@ export class VisionFallbackService {
           candidates: candidates.length,
           pages: candidates.filter((candidate) => candidate.kind === "page").length,
           regions: candidates.filter((candidate) => candidate.kind !== "page").length,
-          calls,
+          calls: calls - usedBefore,
           cacheHits,
           failures,
           skipped,

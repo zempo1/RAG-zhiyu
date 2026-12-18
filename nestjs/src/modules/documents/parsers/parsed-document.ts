@@ -69,6 +69,8 @@ export interface ParsedBlock {
   structure?: "heading" | "list-item" | "table" | "formula" | "code";
   /** 仅用于检索与父块展开，不计入原文偏移。 */
   contextText?: string;
+  /** 跨 SourceUnit 的上下文组：任一块命中时展开为整组原文证据。 */
+  contextParent?: { id: string; text: string; location: SourceLocation };
 }
 export interface ParsedDocument {
   text: string;
