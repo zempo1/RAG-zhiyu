@@ -394,6 +394,19 @@ export function mapDoclingDocument(
           previousList.locations.push(...locations);
           continue;
         }
+        const previousUnit = units.at(-1);
+        if (
+          previousUnit?.type === "paragraph" &&
+          previousUnit.headingPath.join("\u0000") === heading.join("\u0000") &&
+          /[：:]\s*$/.test(previousUnit.text)
+        ) {
+          // Keep a lead-in paragraph and its list together so retrieval and the
+          // model see "第二十二条 ... 从重处罚：" together with the listed items.
+          previousUnit.text += "\n" + text;
+          previousUnit.locations.push(...locations);
+          previousList = previousUnit;
+          continue;
+        }
         previousList = {
           id: `${sourceUnitPrefix}docling:${selfRef}`,
           type: "list",

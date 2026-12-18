@@ -419,6 +419,47 @@ it("maps Docling paragraphs, lists, formulas, tables and pictures to SourceUnits
   expect(parsed.text.slice(paragraph.location.start, paragraph.location.end)).toBe(paragraph.text);
 });
 
+it("keeps a lead-in paragraph and its list items in one SourceUnit", () => {
+  const parsed = mapDoclingDocument(
+    {
+      pages: { "1": { page_no: 1, size: { width: 100, height: 200 } } },
+      body: {
+        children: [{ $ref: "#/texts/0" }, { $ref: "#/texts/1" }, { $ref: "#/texts/2" }],
+      },
+      texts: [
+        {
+          self_ref: "#/texts/0",
+          label: "paragraph",
+          text: "第二十二条违反治安管理有下列情形之一的，从重处罚：",
+          prov: prov(1, bbox(10, 180, 90, 170)),
+        },
+        {
+          self_ref: "#/texts/1",
+          label: "list_item",
+          text: "（一）有较严重后果的；",
+          prov: prov(1, bbox(10, 160, 90, 150)),
+        },
+        {
+          self_ref: "#/texts/2",
+          label: "list_item",
+          text: "（二）教唆、胁迫、诱骗他人违反治安管理的；",
+          prov: prov(1, bbox(10, 140, 90, 130)),
+        },
+      ],
+      tables: [],
+      pictures: [],
+      groups: [],
+    },
+    [{ page: 1, width: 100, height: 200 }],
+  );
+  expect(parsed.blocks).toHaveLength(1);
+  expect(parsed.blocks[0].location.sourceUnitType).toBe("paragraph");
+  expect(parsed.blocks[0].text).toBe(
+    "第二十二条违反治安管理有下列情形之一的，从重处罚：\n（一）有较严重后果的；\n（二）教唆、胁迫、诱骗他人违反治安管理的；",
+  );
+  expect(parsed.blocks[0].location.locations).toHaveLength(3);
+});
+
 it("keeps picture child text and nearby body text as figure retrieval context", () => {
   const parsed = mapDoclingDocument(pictureDocument(), [{ page: 1, width: 100, height: 200 }]);
   const figure = parsed.blocks.find((block) => block.location.sourceUnitType === "figure");
