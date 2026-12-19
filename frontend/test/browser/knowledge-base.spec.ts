@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { useTestSession } from "./auth-fixture";
 
 test("document polling recovers from backend failures without refresh or repeated error toasts", async ({
   page,
@@ -399,9 +400,9 @@ async function fixture(page: Page, interrupted = false, historical = false, url 
     location: { page: null, paragraph: 1, heading: null, start: 0, end: 8 },
   };
   await page.addInitScript(() => {
-    localStorage.setItem("token", "test-token");
     localStorage.setItem("username", "tester");
   });
+  await useTestSession(page);
   await page.route(
     (url) => url.pathname.startsWith("/api/"),
     async (route) => {

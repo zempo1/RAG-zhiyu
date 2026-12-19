@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { useTestSession } from "./auth-fixture";
 
 const names = {
   chat: "对话",
@@ -33,12 +34,12 @@ async function fixture(page: Page, legacy = false, admin = false) {
   let leakedHeader = false;
   await page.addInitScript(
     ({ legacy }) => {
-      localStorage.setItem("token", "test-token");
       localStorage.setItem("username", "测试账号");
       if (legacy) localStorage.setItem("user_api_key", "old-browser-secret");
     },
     { legacy },
   );
+  await useTestSession(page);
   await page.route("**/api/**", async (route) => {
     const req = route.request(),
       url = new URL(req.url());

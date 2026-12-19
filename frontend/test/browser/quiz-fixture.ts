@@ -1,4 +1,5 @@
 import { expect, type Page } from "@playwright/test";
+import { useTestSession } from "./auth-fixture";
 const questions = [
   {
     id: "q1",
@@ -89,9 +90,9 @@ export async function quizFixture(page: Page) {
     attempt: () => attempt,
   };
   await page.addInitScript(() => {
-    localStorage.setItem("token", "test-token");
     localStorage.setItem("username", "alice");
   });
+  await useTestSession(page);
   await page.route(
     (url) => url.pathname.startsWith("/api/"),
     async (route) => {

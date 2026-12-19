@@ -22,10 +22,38 @@
 
           <div v-for="(msg, index) in messages" :key="index" class="message-row" :class="msg.role">
             <div class="message-content-wrapper">
-              <div class="message-text">
-                <div v-if="msg.role === 'user'" class="user-content">
-                  {{ msg.content }}
+              <div v-if="msg.role === 'user'" class="user-message">
+                <div class="user-message-bubble">
+                  <div class="user-content">{{ msg.content }}</div>
+                  <div v-if="msg.retrievalContext" class="message-scope">
+                    {{ scopeLabel(msg.retrievalContext) }}
+                  </div>
                 </div>
+                <div class="user-message-meta">
+                  <time
+                    v-if="msg.createdAt"
+                    class="user-message-time"
+                    :datetime="msg.createdAt"
+                    :title="formatMessageDateTime(msg.createdAt)"
+                  >
+                    {{ formatMessageTime(msg.createdAt) }}
+                  </time>
+                  <button
+                    type="button"
+                    class="copy-message-btn"
+                    :class="{ 'is-copied': copiedMessageIndex === index }"
+                    :aria-label="copiedMessageIndex === index ? '已复制' : '复制消息'"
+                    :title="copiedMessageIndex === index ? '已复制' : '复制消息'"
+                    @click="copyUserMessage(msg, index)"
+                  >
+                    <el-icon aria-hidden="true">
+                      <Check v-if="copiedMessageIndex === index" />
+                      <CopyDocument v-else />
+                    </el-icon>
+                  </button>
+                </div>
+              </div>
+              <div v-else class="message-text">
                 <div
                   v-if="msg.role === 'assistant'"
                   v-html="
@@ -73,9 +101,6 @@
                     }}
                   </button>
                 </details> -->
-                <div v-if="msg.role === 'user' && msg.retrievalContext" class="message-scope">
-                  {{ scopeLabel(msg.retrievalContext) }}
-                </div>
                <!-- <button
                   v-if="msg.role === 'assistant' && (msg.retrievalRunId || msg.diagnostics?.runId)"
                   class="debug-trigger"
@@ -147,7 +172,7 @@
 
 <script setup lang="ts">
 import { computed, ref, nextTick, watch, onMounted, onBeforeUnmount } from "vue";
-import { Bottom, Promotion } from "@element-plus/icons-vue";
+import { Bottom, Check, CopyDocument, Promotion } from "@element-plus/icons-vue";
 import { renderMarkdown } from "../../utils/markdown";
 import {
   getChatHistory,
@@ -164,6 +189,8 @@ import GenerationStatus from "./GenerationStatus.vue";
 import RetrievalDebug from "./RetrievalDebug.vue";
 import { useToast } from "../../composables/useToast";
 import { type Citation } from "../../api/knowledge-bases";
+import { copyText } from "../../utils/clipboard";
+import { formatMessageDateTime, formatMessageTime } from "../../utils/message-time";
 
 interface Message {
   agentSteps?: AgentStep[];
@@ -171,6 +198,7 @@ interface Message {
   taskError?: string;
   role: "user" | "assistant";
   content: string;
+  createdAt?: string | null;
   loading?: boolean;
   stage?: string;
   citations?: Citation[];
@@ -377,6 +405,32 @@ const handleCitationClick = (event: MouseEvent, message: Message) => {
 const toast = useToast();
 
 const messages = ref<Message[]>([]);
+const copiedMessageIndex = ref<number | null>(null);
+let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearCopiedState() {
+  if (copiedTimer) clearTimeout(copiedTimer);
+  copiedTimer = undefined;
+  copiedMessageIndex.value = null;
+}
+
+async function copyUserMessage(message: Message, index: number) {
+  const copied = await copyText(message.content);
+  if (!copied) {
+    toast.error("复制失败，请手动选择文本复制");
+    return;
+  }
+  clearCopiedState();
+  copiedMessageIndex.value = index;
+  toast.success("已复制");
+  copiedTimer = setTimeout(() => {
+    if (copiedMessageIndex.value === index) {
+      copiedMessageIndex.value = null;
+      copiedTimer = undefined;
+    }
+  }, 1800);
+}
+
 const input = ref("");
 const loading = ref(false);
 const chatId = ref<number | null>(null);
@@ -441,6 +495,7 @@ const loadHistory = async (id: number) => {
   cancelError.value = "";
   chatId.value = id;
   loading.value = true;
+  clearCopiedState();
   messages.value = [];
   try {
     const data: any = await getChatHistory(id, controller.signal);
@@ -475,6 +530,7 @@ const reset = () => {
   loading.value = false;
   readOnly.value = false;
   chatId.value = null;
+  clearCopiedState();
   messages.value = [];
   followingBottom.value = true;
   showScrollToBottom.value = false;
@@ -537,7 +593,12 @@ const sendMessage = async (external?: { question: string } & ExternalQuestionOpt
     documentIds: [...(supplied?.documentIds ?? selectedDocumentIds.value)],
     mode: supplied?.mode ?? "auto",
   };
-  messages.value.push({ role: "user", content: question, retrievalContext });
+  messages.value.push({
+    role: "user",
+    content: question,
+    retrievalContext,
+    createdAt: new Date().toISOString(),
+  });
   if (!supplied) {
     input.value = "";
     if (textareaRef.value) textareaRef.value.style.height = "auto";
@@ -675,6 +736,7 @@ const sendMessage = async (external?: { question: string } & ExternalQuestionOpt
 onBeforeUnmount(() => {
   historyAbort?.abort();
   resizeObserver?.disconnect();
+  clearCopiedState();
   epoch++;
   stopTaskPolling();
   streamAbort?.abort();

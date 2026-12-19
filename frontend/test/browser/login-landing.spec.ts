@@ -1,6 +1,8 @@
 import { expect, test } from "@playwright/test";
+import { mockAnonymousSession } from "./auth-fixture";
 
 test("预览逐字显示回复，且没有引用跳转", async ({ page }) => {
+  await mockAnonymousSession(page);
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.clock.install();
   await page.goto("/", { waitUntil: "domcontentloaded" });
@@ -18,6 +20,7 @@ test("预览逐字显示回复，且没有引用跳转", async ({ page }) => {
 });
 
 test("登录页可向下浏览新版功能，并从底部打开登录", async ({ page }) => {
+  await mockAnonymousSession(page);
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await page.getByRole("link", { name: "查看演示" }).click();
   await expect(page.getByRole("region", { name: "知屿工作区预览" })).toBeInViewport();
@@ -39,6 +42,7 @@ test("登录页可向下浏览新版功能，并从底部打开登录", async ({
 });
 
 test("窄屏下所有功能都可滚动查看，减少动态效果时直接显示", async ({ page }) => {
+  await mockAnonymousSession(page);
   await page.setViewportSize({ width: 320, height: 720 });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/#learning", { waitUntil: "domcontentloaded" });
@@ -62,6 +66,9 @@ test("登录注册弹窗回车提交，点击遮罩不关闭", async ({ page }) 
   await page.route("**/api/**", async (route) => {
     const { pathname } = new URL(route.request().url());
     if (!pathname.startsWith("/api/")) return route.continue();
+    if (pathname === "/api/auth/refresh") {
+      return route.fulfill({ status: 401, json: { code: 401, message: "未登录或登录已过期" } });
+    }
     if (pathname === "/api/auth/register") {
       registerBody = route.request().postDataJSON();
       return route.fulfill({ json: { token: "test-token", username: "new-user" } });
@@ -72,6 +79,7 @@ test("登录注册弹窗回车提交，点击遮罩不关闭", async ({ page }) 
   await page.getByRole("button", { name: "立即开始" }).click();
   await page.getByRole("button", { name: "立即注册" }).click();
   await expect(page.getByRole("heading", { name: "注册", exact: true })).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: "自动登录" })).toHaveCount(0);
 
   await page.locator(".auth-overlay").click({ position: { x: 5, y: 5 } });
   await expect(page.getByRole("heading", { name: "注册", exact: true })).toBeVisible();
@@ -80,4 +88,77 @@ test("登录注册弹窗回车提交，点击遮罩不关闭", async ({ page }) 
   await page.getByPlaceholder("密码").fill("secret");
   await page.getByPlaceholder("密码").press("Enter");
   await expect.poll(() => registerBody).toEqual({ username: "new-user", password: "secret" });
+});
+
+test("登录时可选择自动登录时长，只发送开关而不保存密码或令牌", async ({ page }) => {
+  let loginBody: any;
+  await page.route("**/api/**", async (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (!pathname.startsWith("/api/")) return route.continue();
+    if (pathname === "/api/auth/refresh") {
+      return route.fulfill({ status: 401, json: { code: 401, message: "未登录或登录已过期" } });
+    }
+    if (pathname === "/api/auth/login") {
+      loginBody = route.request().postDataJSON();
+      return route.fulfill({ json: { data: { token: "access-only", username: "alice" } } });
+    }
+    return route.fulfill({ json: { data: [] } });
+  });
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "立即开始" }).click();
+  const checkbox = page.getByRole("checkbox", { name: "自动登录" });
+  await expect(checkbox).not.toBeChecked();
+  await expect(page.locator(".auth-card")).toContainText("1 天内自动登录");
+  await expect(page.locator(".auth-card")).not.toContainText("记住密码");
+  await page.locator(".auth-auto-login .el-checkbox").click();
+  await expect(checkbox).toBeChecked();
+  await expect(page.locator(".auth-card")).toContainText("7 天内自动登录");
+  await page.getByPlaceholder("用户名").fill("alice");
+  await page.getByPlaceholder("密码").fill("secret123");
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await expect.poll(() => loginBody).toEqual({
+    username: "alice",
+    password: "secret123",
+    autoLogin: true,
+  });
+  await expect(page.getByRole("button", { name: "账户设置" })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("token"))).toBeNull();
+  expect(await page.evaluate(() => sessionStorage.getItem("token"))).toBeNull();
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain("secret123");
+});
+
+test("不勾选提交 autoLogin=false，刷新后通过刷新 Cookie 自动恢复", async ({ page }) => {
+  let loginBody: any;
+  let refreshCalls = 0;
+  await page.route("**/api/**", async (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (!pathname.startsWith("/api/")) return route.continue();
+    if (pathname === "/api/auth/refresh") {
+      refreshCalls++;
+      if (refreshCalls === 1) {
+        return route.fulfill({ status: 401, json: { code: 401, message: "未登录或登录已过期" } });
+      }
+      return route.fulfill({ json: { data: { token: "restored-access", username: "alice" } } });
+    }
+    if (pathname === "/api/auth/login") {
+      loginBody = route.request().postDataJSON();
+      return route.fulfill({ json: { data: { token: "login-access", username: "alice" } } });
+    }
+    return route.fulfill({ json: { data: [] } });
+  });
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "立即开始" }).click();
+  await page.getByPlaceholder("用户名").fill("alice");
+  await page.getByPlaceholder("密码").fill("secret123");
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await expect.poll(() => loginBody).toEqual({
+    username: "alice",
+    password: "secret123",
+    autoLogin: false,
+  });
+  await expect(page.getByRole("button", { name: "账户设置" })).toBeVisible();
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(page.getByRole("button", { name: "账户设置" })).toBeVisible();
+  expect(refreshCalls).toBe(2);
+  expect(await page.evaluate(() => localStorage.getItem("token"))).toBeNull();
 });

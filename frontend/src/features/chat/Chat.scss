@@ -309,13 +309,77 @@
       justify-content: flex-end;
     }
 
-    .message-text {
+    .user-message {
       flex: 0 1 auto;
       max-width: 85%;
-      padding: 14px 22px;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+    }
+
+    .user-message-bubble {
+      max-width: 100%;
       box-sizing: border-box;
+      padding: 14px 22px;
       background: var(--bg-hover);
       border-radius: 24px;
+      color: var(--text-primary);
+      overflow-wrap: anywhere;
+    }
+
+    .user-content {
+      white-space: pre-wrap;
+    }
+
+    .user-message-meta {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 6px;
+      min-height: 28px;
+      margin-top: 5px;
+      padding-right: 6px;
+      color: var(--text-secondary);
+      font-size: 12px;
+      line-height: 1;
+    }
+
+    .user-message-time {
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .copy-message-btn {
+      display: inline-grid;
+      place-items: center;
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 16px;
+      cursor: pointer;
+      transition:
+        background-color 0.18s ease,
+        color 0.18s ease;
+
+      &:hover {
+        background: var(--bg-hover);
+        color: var(--text-primary);
+      }
+
+      &:focus-visible {
+        outline: 2px solid var(--accent-color);
+        outline-offset: 2px;
+      }
+
+      &.is-copied {
+        color: light-dark(#15803d, #4ade80);
+      }
     }
   }
 
@@ -331,10 +395,6 @@
     line-height: 1.7;
     color: var(--text-primary);
     overflow-wrap: anywhere;
-
-    .user-content {
-      white-space: pre-wrap;
-    }
 
     :deep(.markdown-body) {
       --table-rule: light-dark(#ccd7e5, #3f3f46);
@@ -513,8 +573,11 @@
     gap: 26px;
   }
 
-  .message-row.user .message-text {
+  .message-row.user .user-message {
     max-width: 90%;
+  }
+
+  .message-row.user .user-message-bubble {
     padding: 12px 18px;
   }
 }

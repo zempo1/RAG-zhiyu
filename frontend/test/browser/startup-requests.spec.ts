@@ -1,7 +1,8 @@
 import { test, expect } from "@playwright/test";
+import { useTestSession } from "./auth-fixture";
 test("首屏每个初始化请求只发送一次，点击历史再加载正文", async ({ page }) => {
   const counts = new Map<string, number>();
-  await page.addInitScript(() => localStorage.setItem("token", "test-token"));
+  await useTestSession(page);
   await page.route(
     (url) => url.pathname.startsWith("/api/"),
     async (route) => {
@@ -52,7 +53,7 @@ test("知识库列表返回前打开历史仍加载文档和任务", async ({ pa
     release = resolve;
   });
   const counts = new Map<string, number>();
-  await page.addInitScript(() => localStorage.setItem("token", "test-token"));
+  await useTestSession(page);
   await page.route(
     (url) => url.pathname.startsWith("/api/"),
     async (route) => {
@@ -92,7 +93,7 @@ test("知识库列表返回前打开历史仍加载文档和任务", async ({ pa
 
 test("切换对话仅加载历史及必要来源，不加载隐藏的管理数据", async ({ page }) => {
   const requests: string[] = [];
-  await page.addInitScript(() => localStorage.setItem("token", "test-token"));
+  await useTestSession(page);
   await page.route(
     (url) => url.pathname.startsWith("/api/"),
     async (route) => {
@@ -147,7 +148,7 @@ test("来源下拉展开复用在途请求", async ({ page }) => {
   let release!: () => void;
   const pending = new Promise<void>((resolve) => (release = resolve));
   let sources = 0;
-  await page.addInitScript(() => localStorage.setItem("token", "test-token"));
+  await useTestSession(page);
   await page.route(
     (url) => url.pathname.startsWith("/api/"),
     async (route) => {
@@ -173,7 +174,7 @@ test("来源下拉展开复用在途请求", async ({ page }) => {
 test("文档搜索合并连续输入，筛选不重复读取分类", async ({ page }) => {
   const names: string[] = [];
   let categories = 0;
-  await page.addInitScript(() => localStorage.setItem("token", "test-token"));
+  await useTestSession(page);
   await page.route(
     (url) => url.pathname.startsWith("/api/"),
     async (route) => {
@@ -205,7 +206,7 @@ test("快速切换历史会取消旧请求，同一在途会话不重复读取",
   page.on("requestfailed", (r) => {
     if (new URL(r.url()).pathname === "/api/chats/1") aborted++;
   });
-  await page.addInitScript(() => localStorage.setItem("token", "test-token"));
+  await useTestSession(page);
   await page.route(
     (url) => url.pathname.startsWith("/api/"),
     async (route) => {
@@ -252,7 +253,7 @@ test("删除分类时迟到的旧管理请求不能恢复分类缓存", async ({
   let categoryCalls = 0,
     deleted = false,
     kbWaiting = false;
-  await page.addInitScript(() => localStorage.setItem("token", "test-token"));
+  await useTestSession(page);
   await page.route(
     (url) => url.pathname.startsWith("/api/"),
     async (route) => {

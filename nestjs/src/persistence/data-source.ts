@@ -37,6 +37,8 @@ import { QuizReviews1795219200002 } from "./migrations/1795219200002-quiz-review
 import { ManualQuizCategories1795219200003 } from "./migrations/1795219200003-manual-quiz-categories";
 import { UserAvatar1795219200004 } from "./migrations/1795219200004-user-avatar";
 import { SystemModelSettings1795219200005 } from "./migrations/1795219200005-system-model-settings";
+import { AuthSession } from "../modules/auth/entities/auth-session.entity";
+import { AuthSessions1795305600000 } from "./migrations/1795305600000-auth-sessions";
 
 export const entityTargets = {
   quizzes: Quiz,
@@ -57,6 +59,7 @@ export const entityTargets = {
   chunks: DocumentChunk,
   tasks: ProcessingTask,
   users: User,
+  authSessions: AuthSession,
   documents: DocumentFile,
   chats: Chat,
   messages: Message,
@@ -94,6 +97,7 @@ export function mysqlOptions(env: Record<string, any>): DataSourceOptions {
       ManualQuizCategories1795219200003,
       UserAvatar1795219200004,
       SystemModelSettings1795219200005,
+      AuthSessions1795305600000,
     ],
     synchronize: false,
     migrationsRun: false,

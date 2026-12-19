@@ -22,6 +22,10 @@ export function validateConfig(input: Record<string, unknown>): Record<string, a
   }
   if (typeof c.JWT_SECRET !== "string" || c.JWT_SECRET.length < 32)
     throw new Error("JWT_SECRET must contain at least 32 characters");
+  if (c.AUTH_COOKIE_SECURE === undefined) c.AUTH_COOKIE_SECURE = false;
+  else if (![true, false, "true", "false"].includes(c.AUTH_COOKIE_SECURE))
+    throw new Error("AUTH_COOKIE_SECURE must be true or false");
+  else c.AUTH_COOKIE_SECURE = c.AUTH_COOKIE_SECURE === true || c.AUTH_COOKIE_SECURE === "true";
   c.DB_HOST ||= "127.0.0.1";
   c.DB_NAME ||= "ai_rag";
   c.DB_TIMEZONE ||= "+08:00";

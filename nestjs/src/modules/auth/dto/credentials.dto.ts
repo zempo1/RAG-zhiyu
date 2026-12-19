@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, MaxLength } from "class-validator";
+import { IsBoolean, IsOptional, IsString, IsNotEmpty, MaxLength } from "class-validator";
 
 export class CredentialsDto {
   @IsString()
@@ -10,4 +10,8 @@ export class CredentialsDto {
   @IsNotEmpty()
   @MaxLength(72)
   password: string;
+
+  @IsOptional()
+  @IsBoolean()
+  autoLogin?: boolean;
 }

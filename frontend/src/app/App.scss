@@ -212,3 +212,54 @@ body {
   border-left: 0;
   transition: none;
 }
+
+.auth-boot-state {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  padding: 24px;
+  box-sizing: border-box;
+  text-align: center;
+  color: var(--text-secondary);
+  background: var(--bg-app);
+
+  p {
+    margin: 0;
+  }
+}
+
+.auth-boot-brand {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  background: var(--primary-gradient);
+  color: #fff;
+  font-size: 24px;
+  font-weight: 800;
+  box-shadow: 0 12px 30px rgba(124, 58, 237, 0.24);
+  animation: auth-boot-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes auth-boot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  50% {
+    opacity: 0.72;
+    transform: scale(0.96);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-boot-brand {
+    animation: none;
+  }
+}

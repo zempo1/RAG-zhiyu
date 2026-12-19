@@ -129,7 +129,8 @@ import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import "pdfjs-dist/web/pdf_viewer.css";
 import type { Citation } from "../../api/knowledge-bases";
 import { getFormulaBounds } from "../../api/knowledge-bases";
-import { getAuthHeaders, handleUnauthorized } from "../../utils/request";
+import { authenticatedFetch } from "../../utils/auth-session";
+import { createAuthenticatedPdfTransport } from "../../utils/pdf-auth-transport";
 import { transformAnchorRect, type NormalizedRect } from "./pdf-anchors";
 
 GlobalWorkerOptions.workerSrc = workerUrl;
@@ -156,7 +157,8 @@ let lifecycle: AbortController | undefined, resizeObserver: ResizeObserver | und
 let generation = 0,
   navigation = 0,
   fitting = true,
-  pendingScroll = false;
+  pendingScroll = false,
+  loadFailed = false;
 let loadSequence = 0,
   disposed = false;
 const citationPages = new Map<number, PDFPageProxy>();
@@ -337,6 +339,7 @@ async function load() {
   loading.value = true;
   error.value = "";
   progress.value = 0;
+  loadFailed = false;
   emit("unavailable", false);
   lifecycle = new AbortController();
   const bus = (eventBus = new EventBus()),
@@ -426,10 +429,23 @@ async function load() {
   });
   resizeObserver.observe(container.value);
   try {
+    const transport = await createAuthenticatedPdfTransport(props.url, {
+      signal,
+      fetcher: authenticatedFetch,
+      onError: (cause) => {
+        if (current !== generation) return;
+        const task = loadingTask;
+        loadingTask = undefined;
+        if (task) void task.destroy().catch(() => undefined);
+        fail(cause);
+      },
+    });
+    if (current !== generation || signal.aborted) {
+      transport.abort();
+      return;
+    }
     loadingTask = getDocument({
-      url: props.url,
-      httpHeaders: getAuthHeaders(),
-      withCredentials: true,
+      range: transport,
       cMapUrl: `${assetsUrl}cmaps/`,
       cMapPacked: true,
       standardFontDataUrl: `${assetsUrl}standard_fonts/`,
@@ -453,8 +469,9 @@ async function load() {
   }
 }
 function fail(cause: unknown) {
+  if (loadFailed) return;
+  loadFailed = true;
   const status = (cause as { status?: number })?.status;
-  if (status === 401) handleUnauthorized();
   loading.value = false;
   ready.value = false;
   error.value =

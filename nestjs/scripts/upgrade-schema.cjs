@@ -48,6 +48,10 @@ const {
       SystemModelSettings1795219200005,
     } = require("../dist/persistence/migrations/1795219200005-system-model-settings");
     await new SystemModelSettings1795219200005().up(runner);
+    const {
+      AuthSessions1795305600000,
+    } = require("../dist/persistence/migrations/1795305600000-auth-sessions");
+    await new AuthSessions1795305600000().up(runner);
     console.log("知识库、版本、任务与引用结构升级完成；旧文档归入用户默认库，旧页码保持未知。");
   } finally {
     await runner.release();

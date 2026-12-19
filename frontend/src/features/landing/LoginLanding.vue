@@ -156,6 +156,12 @@
                 size="large"
               />
             </el-form-item>
+            <div v-if="isLogin" class="auth-auto-login">
+              <el-checkbox v-model="autoLogin">自动登录</el-checkbox>
+              <span class="auth-auto-login-hint">{{
+                autoLogin ? "7 天内自动登录" : "1 天内自动登录"
+              }}</span>
+            </div>
             <el-button
               type="primary"
               class="auth-btn"
@@ -184,7 +190,7 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import {
   ArrowDown,
   ArrowRight,
@@ -200,12 +206,13 @@ import {
   Tickets,
 } from "@element-plus/icons-vue";
 import { theme, setTheme } from "../../composables/useTheme";
-import request from "../../utils/request";
 import { useToast } from "../../composables/useToast";
 import LandingShowcase from "./LandingShowcase.vue";
+import { loginWithPassword, registerAccount } from "../../utils/auth-session";
 
 const showAuth = ref(false);
 const isLogin = ref(true);
+const autoLogin = ref(false);
 const loading = ref(false);
 const preview = ref<HTMLElement | null>(null);
 const demoAnswer = "三次握手让客户端和服务器确认双方的收发能力，并同步初始序列号。";
@@ -271,8 +278,11 @@ const form = reactive({
   password: "",
 });
 
-const emit = defineEmits(["success"]);
 const toast = useToast();
+
+watch(isLogin, () => {
+  autoLogin.value = false;
+});
 
 const handleAuth = async () => {
   if (loading.value) return;
@@ -282,16 +292,14 @@ const handleAuth = async () => {
   }
 
   loading.value = true;
-  const endpoint = isLogin.value ? "/api/auth/login" : "/api/auth/register";
 
   try {
-    const res: any = await request.post(endpoint, form);
-    localStorage.setItem("token", res.token);
-    localStorage.setItem("username", res.username);
+    const res = isLogin.value
+      ? await loginWithPassword(form.username, form.password, autoLogin.value)
+      : await registerAccount(form.username, form.password);
     toast.success(isLogin.value ? "登录成功" : "注册成功");
-    emit("success", res.username);
   } catch (e: any) {
-    toast.error(e?.response?.data?.message || e?.message || "操作失败");
+    toast.error(e?.message || "操作失败");
   } finally {
     loading.value = false;
   }

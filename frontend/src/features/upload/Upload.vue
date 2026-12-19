@@ -338,6 +338,7 @@ import type {
 import { checkUpload, uploadChunk, mergeChunks, type UploadScope } from "../../api/upload";
 import { useToast } from "../../composables/useToast";
 import type { DocumentTarget } from "../reader/types";
+import { getAccessToken } from "../../utils/auth-session";
 
 const props = defineProps<{
   knowledgeBaseId: number | null;
@@ -1001,7 +1002,7 @@ onMounted(async () => {
         !documents.value.some((d) => d.task && !isTerminal(d.task.status))) ||
       disposed ||
       !currentLibrary.value ||
-      !localStorage.getItem("token")
+      !getAccessToken()
     )
       return;
     polling = true;

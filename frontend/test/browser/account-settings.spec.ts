@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { useTestSession } from "./auth-fixture";
 
 test("在账户设置更换头像，刷新后显示，并可退出登录", async ({ page }) => {
   const png = Buffer.from(
@@ -9,9 +10,9 @@ test("在账户设置更换头像，刷新后显示，并可退出登录", async
   let usernameUpdates = 0;
   let passwordUpdates = 0;
   await page.addInitScript(() => {
-    localStorage.setItem("token", "test-token");
     localStorage.setItem("username", "测试账号");
   });
+  await useTestSession(page);
   await page.route("**/api/**", async (route) => {
     const req = route.request();
     const { pathname } = new URL(req.url());
@@ -83,13 +84,14 @@ test("在账户设置更换头像，刷新后显示，并可退出登录", async
   await expect(page.getByText("退出确认", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "确定", exact: true }).click();
   await expect(page.getByRole("button", { name: "立即开始" })).toBeVisible();
+  expect(new URL(page.url()).pathname).toBe("/login");
 });
 
 test("点击头像或用户名直接打开账户设置", async ({ page }) => {
   await page.addInitScript(() => {
-    localStorage.setItem("token", "test-token");
     localStorage.setItem("username", "测试账号");
   });
+  await useTestSession(page);
   await page.route("**/api/**", async (route) => {
     const { pathname } = new URL(route.request().url());
     if (!pathname.startsWith("/api/")) return route.continue();

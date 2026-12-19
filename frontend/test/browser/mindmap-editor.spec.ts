@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
+import { useTestSession } from "./auth-fixture";
 test("导图先在右侧编辑，全屏往返保留布局并支持展开收起保存", async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem("token", "test"));
+  await useTestSession(page);
   let saved: any;
   let mapReads = 0;
   let generationCalls = 0;
@@ -144,7 +145,7 @@ test("导图先在右侧编辑，全屏往返保留布局并支持展开收起�
 });
 
 test("刷新后找回后台任务，完成只显示结果入口，不抢占阅读区域", async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem("token", "test"));
+  await useTestSession(page);
   let completed = false,
     polls = 0;
   await page.route(

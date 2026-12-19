@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { useTestSession } from "./auth-fixture";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { deflateSync } from "node:zlib";
@@ -101,9 +102,9 @@ async function fixture(
   const pdf = await pdfFixture(options.large);
   const state = { originals: 0, previews: 0, auth: "", range: "", ranges: 0, activated: 0 };
   await page.addInitScript(() => {
-    localStorage.setItem("token", "test-token");
     localStorage.setItem("username", "tester");
   });
+  await useTestSession(page);
   const citations = options.citations ?? [
     source(),
     source(2, 3),
@@ -578,6 +579,29 @@ test("大原件通过带 Authorization 的真实 Range 请求读取，本地 wor
   }
 });
 
+test("大原件后续 Range 失败时结束加载并显示重试，重试后恢复页面", async ({ page }) => {
+  let failedOnce = false;
+  await fixture(page, { large: true });
+  await page.route("**/api/documents/1/versions/11/original", async (route) => {
+    const range = route.request().headers().range || "";
+    if (!failedOnce && range && !range.startsWith("bytes=0-65535")) {
+      failedOnce = true;
+      return route.fulfill({ status: 500, json: { message: "range failed" } });
+    }
+    return route.fallback();
+  });
+  await history(page);
+  await page.locator('[data-citation="1"]').click();
+  const reader = page.getByRole("region", { name: "文档阅读器" });
+  await expect(reader.getByRole("alert")).toContainText("PDF 原件加载失败");
+  const retry = reader.getByRole("button", { name: "重试读取原件" });
+  await expect(retry).toBeVisible();
+  await expect(reader.locator(".pdf-state[role=status]")).toHaveCount(0);
+  await retry.click();
+  await expect(reader.locator('.page[data-page-number="2"] canvas')).toBeVisible();
+  expect(failedOnce).toBe(true);
+});
+
 test("PDF 原件 401 走统一登录失效流程并清除阅读器", async ({ page }) => {
   await fixture(page);
   await history(page);
@@ -585,7 +609,8 @@ test("PDF 原件 401 走统一登录失效流程并清除阅读器", async ({ pa
     route.fulfill({ status: 401, json: { message: "expired" } }),
   );
   await page.locator('[data-citation="1"]').click();
-  await expect(page.locator(".landing-wrapper")).toBeVisible();
+  await expect(page.getByRole("button", { name: "立即开始" })).toBeVisible();
+  expect(new URL(page.url()).pathname).toBe("/login");
   await expect(page.getByRole("region", { name: "文档阅读器" })).toHaveCount(0);
   expect(await page.evaluate(() => localStorage.getItem("token"))).toBeNull();
 });

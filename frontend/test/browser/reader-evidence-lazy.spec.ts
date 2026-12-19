@@ -1,4 +1,5 @@
 import { test, expect, type Page, type Route } from "@playwright/test";
+import { useTestSession } from "./auth-fixture";
 
 const citations = [1, 2, 3].map((number) => ({
   number,
@@ -35,9 +36,9 @@ async function fixture(page: Page, deferred = false) {
   };
   page.on("requestfailed", (request) => state.failed.push(request.url()));
   await page.addInitScript(() => {
-    localStorage.setItem("token", "test-token");
     localStorage.setItem("username", "tester");
   });
+  await useTestSession(page);
   await page.route("**/*", async (route) => {
     const url = new URL(route.request().url()),
       path = url.pathname;

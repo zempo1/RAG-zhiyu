@@ -4,6 +4,7 @@ import { AuthService } from "../src/modules/auth/auth.service";
 import { JwtService } from "@nestjs/jwt";
 import { hash } from "bcryptjs";
 import { memoryUserRepository } from "../src/modules/auth/user-repository";
+import { AuthSessionService } from "../src/modules/auth/auth-session.service";
 
 describe("memory repository and existing password compatibility", () => {
   it("defaults users to non-admin and retains administrator status across username changes", async () => {
@@ -83,6 +84,7 @@ describe("memory repository and existing password compatibility", () => {
     const auth = new AuthService(
       memoryUserRepository(store),
       new JwtService({ secret: "x".repeat(32), signOptions: { expiresIn: "24h" } }),
+      new AuthSessionService(store),
     );
     const result = await auth.login("legacy", "old-password");
     expect(result.username).toBe("legacy");

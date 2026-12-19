@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { openQuiz, quizFixture } from "./quiz-fixture";
+import { mockAnonymousSession } from "./auth-fixture";
 
 async function chooseTheme(page: Page, label: "浅色模式" | "深色模式") {
   await page.getByRole("button", { name: "账户设置" }).click();
@@ -15,6 +16,7 @@ async function chooseTheme(page: Page, label: "浅色模式" | "深色模式") {
 }
 
 test("登录页切换主题，刷新后保留配色并覆盖登录表单", async ({ page }) => {
+  await mockAnonymousSession(page);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
@@ -32,10 +34,14 @@ test("登录页切换主题，刷新后保留配色并覆盖登录表单", async
 });
 
 test("首次登录前后均默认浅色", async ({ page }) => {
+  await mockAnonymousSession(page);
   await page.emulateMedia({ colorScheme: "dark" });
   await page.route("**/api/**", (route) => {
     const path = new URL(route.request().url()).pathname;
     if (!path.startsWith("/api/")) return route.continue();
+    if (path === "/api/auth/refresh") {
+      return route.fulfill({ status: 401, json: { code: 401, message: "未登录或登录已过期" } });
+    }
     if (path === "/api/auth/login") {
       return route.fulfill({ json: { data: { token: "test-token", username: "测试账号" } } });
     }

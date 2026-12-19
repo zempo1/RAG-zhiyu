@@ -13,6 +13,7 @@ import { MemoryStore } from "../../persistence/memory.store";
 import { databaseUserRepository, memoryUserRepository } from "./user-repository";
 import { AvatarController } from "./avatar/avatar.controller";
 import { AvatarService } from "./avatar/avatar.service";
+import { AuthSessionService } from "./auth-session.service";
 
 @Module({
   imports: [
@@ -21,7 +22,7 @@ import { AvatarService } from "./avatar/avatar.service";
       inject: [ConfigService],
       useFactory: (c: ConfigService) => ({
         secret: c.getOrThrow("JWT_SECRET"),
-        signOptions: { algorithm: "HS256", expiresIn: "24h" },
+        signOptions: { algorithm: "HS256", expiresIn: "15m" },
       }),
     }),
   ],
@@ -36,6 +37,7 @@ import { AvatarService } from "./avatar/avatar.service";
           : databaseUserRepository(source.getRepository(User)),
     },
     AuthService,
+    AuthSessionService,
     AvatarService,
     { provide: APP_GUARD, useClass: AuthGuard },
   ],

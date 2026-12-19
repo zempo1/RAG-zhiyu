@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { useTestSession } from "./auth-fixture";
 const step = {
   runId: 88,
   sequence: 1,
@@ -68,7 +69,7 @@ test("前台连接断流后恢复已创建任务，不把仍在执行的讲解�
   });
 });
 async function fixture(page: Page) {
-  await page.addInitScript(() => localStorage.setItem("token", "test-token"));
+  await useTestSession(page);
   await page.route(
     (url) => url.pathname.startsWith("/api/"),
     (route) => {

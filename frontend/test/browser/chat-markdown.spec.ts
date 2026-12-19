@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { useTestSession } from "./auth-fixture";
 
 const comparison = `良恶性肿瘤区别（据课件版）：
 
@@ -15,7 +16,7 @@ const comparison = `良恶性肿瘤区别（据课件版）：
 以上按原文整理。`;
 
 async function openAnswer(page: Page, content = comparison) {
-  await page.addInitScript(() => localStorage.setItem("token", "test-token"));
+  await useTestSession(page);
   await page.route(
     (url) => url.pathname.startsWith("/api/"),
     (route) => {

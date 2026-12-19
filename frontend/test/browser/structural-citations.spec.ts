@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { useTestSession } from "./auth-fixture";
 
 const location = (start = 0, end = 20) => ({
   page: 1,
@@ -43,7 +44,7 @@ const answer = "两段实习 [3] [20]，两个项目 [60] [101]。";
 const event = (name: string, data: unknown) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
 
 async function fixture(page: Page, historical = false) {
-  await page.addInitScript(() => localStorage.setItem("token", "test-token"));
+  await useTestSession(page);
   await page.route(
     (url) => url.pathname.startsWith("/api/"),
     (route) => {

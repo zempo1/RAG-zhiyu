@@ -22,6 +22,7 @@ export interface EntityMap {
   chunks: import("../modules/documents/entities/document-version.entity").DocumentChunk;
   tasks: import("../modules/tasks/entities/processing-task.entity").ProcessingTask;
   users: import("../modules/auth/entities/user.entity").User;
+  authSessions: import("../modules/auth/entities/auth-session.entity").AuthSession;
   documents: import("../modules/documents/entities/document.entity").DocumentFile;
   chats: import("../modules/history/entities/chat.entity").Chat;
   messages: import("../modules/history/entities/message.entity").Message;

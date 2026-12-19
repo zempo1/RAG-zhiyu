@@ -3,6 +3,7 @@ import { readWithIdleTimeout } from "../utils/stream-idle";
 import { SseDecoder, type SseEvent } from "../utils/sse";
 import { dispatchChatEvent, type StreamChatCallbacks } from "../utils/chat-stream";
 import type { Citation } from "./knowledge-bases";
+import { authenticatedFetch } from "../utils/auth-session";
 
 export const getChatHistory = (id: number, signal?: AbortSignal) =>
   request.get("/api/chats/" + id, { signal });
@@ -46,16 +47,13 @@ export async function sendStreamChat(
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
     };
-    const token = localStorage.getItem("token");
-    if (token) headers.Authorization = "Bearer " + token;
-    const response = await fetch("/api/stream-chat", {
+    const response = await authenticatedFetch("/api/stream-chat", {
       method: "POST",
       headers,
       body: JSON.stringify(params),
       signal,
     });
     if (!response.ok) {
-      if (response.status === 401) window.dispatchEvent(new Event("auth-expired"));
       const error = await response.json().catch(() => null);
       throw new Error(error?.message || "问答请求失败");
     }

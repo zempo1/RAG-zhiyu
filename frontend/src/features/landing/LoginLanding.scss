@@ -542,6 +542,27 @@
     }
   }
 
+  .auth-auto-login {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 4px;
+    color: light-dark(#475569, #b1bacb);
+    font-size: 14px;
+
+    .el-checkbox {
+      height: auto;
+      color: light-dark(#334155, #e2e8f0);
+      font-weight: 600;
+    }
+
+    .auth-auto-login-hint {
+      color: light-dark(#64748b, #9aa6b8);
+      font-size: 13px;
+    }
+  }
+
   .auth-footer {
     text-align: center;
     margin-top: 32px;
