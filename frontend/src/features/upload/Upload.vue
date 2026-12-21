@@ -309,7 +309,7 @@
   </div>
 </template>
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref, watch } from "vue";
+import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessageBox } from "element-plus";
 import {
   MoreFilled,
@@ -324,8 +324,6 @@ import {
   Collection,
 } from "@element-plus/icons-vue";
 import LibraryPicker from "./LibraryPicker.vue";
-import DocumentList from "./DocumentList.vue";
-import IndexProgressDetails from "./IndexProgressDetails.vue";
 import KnowledgeForm from "./KnowledgeForm.vue";
 import * as api from "../../api/knowledge-bases";
 import type {
@@ -339,6 +337,9 @@ import { checkUpload, uploadChunk, mergeChunks, type UploadScope } from "../../a
 import { useToast } from "../../composables/useToast";
 import type { DocumentTarget } from "../reader/types";
 import { getAccessToken } from "../../utils/auth-session";
+
+const DocumentList = defineAsyncComponent(() => import("./DocumentList.vue"));
+const IndexProgressDetails = defineAsyncComponent(() => import("./IndexProgressDetails.vue"));
 
 const props = defineProps<{
   knowledgeBaseId: number | null;

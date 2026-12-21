@@ -101,6 +101,7 @@ watch(
       reset();
     }
   },
+  { immediate: true },
 );
 watch(
   () => visible.value,

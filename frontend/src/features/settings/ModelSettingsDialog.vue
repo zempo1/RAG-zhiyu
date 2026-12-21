@@ -227,8 +227,13 @@ const descriptions: Record<ModelRole, string> = {
   embedding: "文档和问题的向量化，必须使用同一模型。",
   rerank: "对检索候选片段重新排序。",
 };
-const visible = ref(false),
-  loading = ref(false),
+const props = withDefaults(defineProps<{ modelValue?: boolean }>(), { modelValue: false });
+const emit = defineEmits<{ (e: "update:modelValue", value: boolean): void }>();
+const visible = computed({
+  get: () => props.modelValue,
+  set: (value) => emit("update:modelValue", value),
+});
+const loading = ref(false),
   action = ref<"save" | "reset" | "test">(),
   error = ref("");
 const role = ref<ModelRole>("chat"),
@@ -373,16 +378,25 @@ watch(isBge, (value) => {
     draft.sendDimensions = false;
   }
 });
-watch(visible, (value) => {
-  if (!value) {
+watch(
+  visible,
+  (value) => {
+    if (value) {
+      role.value = "chat";
+      scope.value = "personal";
+      legacyKey.value = localStorage.getItem("user_api_key") || "";
+      void load();
+      return;
+    }
     generation++;
     draft.apiKey = "";
     settings.value = [];
     globalSettings.value = [];
     legacyKey.value = "";
     testPassed.value = false;
-  }
-});
+  },
+  { immediate: true },
+);
 async function load() {
   const request = ++generation;
   loading.value = true;
@@ -402,13 +416,6 @@ async function load() {
     error.value = result.reason?.response?.data?.message || "加载模型配置失败，请重试";
   }
   loading.value = false;
-}
-function open() {
-  role.value = "chat";
-  scope.value = "personal";
-  visible.value = true;
-  legacyKey.value = localStorage.getItem("user_api_key") || "";
-  void load();
 }
 function chooseProvider() {
   if (draft.provider === "siliconflow")
@@ -536,7 +543,6 @@ async function testConnection() {
     action.value = undefined;
   }
 }
-defineExpose({ open });
 </script>
 
 <style scoped lang="scss">

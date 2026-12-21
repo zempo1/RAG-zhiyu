@@ -169,7 +169,7 @@
               native-type="submit"
               :loading="loading"
             >
-              {{ isLogin ? "登录" : "注册" }}
+              {{ entering ? "正在进入工作台…" : isLogin ? "登录" : "注册" }}
             </el-button>
           </el-form>
 
@@ -190,7 +190,8 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { useRouter, type Router } from "vue-router";
 import {
   ArrowDown,
   ArrowRight,
@@ -214,6 +215,7 @@ const showAuth = ref(false);
 const isLogin = ref(true);
 const autoLogin = ref(false);
 const loading = ref(false);
+const entering = ref(false);
 const preview = ref<HTMLElement | null>(null);
 const demoAnswer = "三次握手让客户端和服务器确认双方的收发能力，并同步初始序列号。";
 const displayedAnswer = ref(demoAnswer);
@@ -279,6 +281,34 @@ const form = reactive({
 });
 
 const toast = useToast();
+const router = useRouter();
+
+function waitForWorkspaceEntry(router: Router) {
+  let cleanup = () => {};
+  const promise = new Promise<boolean>((resolve) => {
+    if (router.currentRoute.value.name === "workspace") {
+      void nextTick(() => resolve(true));
+      return;
+    }
+    const removeAfter = router.afterEach((to, _from, failure) => {
+      cleanup();
+      if (failure || to.name !== "workspace") {
+        resolve(false);
+        return;
+      }
+      void nextTick(() => resolve(true));
+    });
+    const removeError = router.onError(() => {
+      cleanup();
+      resolve(false);
+    });
+    cleanup = () => {
+      removeAfter();
+      removeError();
+    };
+  });
+  return { promise, cancel: () => cleanup() };
+}
 
 watch(isLogin, () => {
   autoLogin.value = false;
@@ -292,15 +322,19 @@ const handleAuth = async () => {
   }
 
   loading.value = true;
+  const workspaceEntry = waitForWorkspaceEntry(router);
 
   try {
-    const res = isLogin.value
-      ? await loginWithPassword(form.username, form.password, autoLogin.value)
-      : await registerAccount(form.username, form.password);
-    toast.success(isLogin.value ? "登录成功" : "注册成功");
+    if (isLogin.value) await loginWithPassword(form.username, form.password, autoLogin.value);
+    else await registerAccount(form.username, form.password);
+    entering.value = true;
+    if (await workspaceEntry.promise) toast.success(isLogin.value ? "登录成功" : "注册成功");
+    else toast.error("进入工作台失败，请刷新页面重试");
   } catch (e: any) {
+    workspaceEntry.cancel();
     toast.error(e?.message || "操作失败");
   } finally {
+    entering.value = false;
     loading.value = false;
   }
 };

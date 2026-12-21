@@ -131,7 +131,7 @@
       :uploaded-document-id="uploadedDocumentId"
       :uploaded-document-ready="uploadedDocumentReady"
     />
-    <ModelSettingsDialog ref="modelSettingsRef" />
+    <ModelSettingsDialog v-if="modelSettingsMounted" v-model="modelSettingsVisible" />
   </div>
 </template>
 
@@ -154,10 +154,13 @@ import { authState, authenticatedFetch, logoutSession } from "../utils/auth-sess
 import Sidebar from "../features/sidebar/Sidebar.vue";
 import Chat from "../features/chat/Chat.vue";
 import Workbench from "../features/workbench/Workbench.vue";
-import ModelSettingsDialog from "../features/settings/ModelSettingsDialog.vue";
 import type { DocumentTarget } from "../features/reader/types";
+const loadModelSettingsDialog = () => import("../features/settings/ModelSettingsDialog.vue");
+const ModelSettingsDialog = defineAsyncComponent(loadModelSettingsDialog);
 const MindMapEditor = defineAsyncComponent(() => import("../features/mindmap/MindMapEditor.vue"));
 const QuizPanel = defineAsyncComponent(() => import("../features/quiz/QuizPanel.vue"));
+const modelSettingsMounted = ref(false);
+const modelSettingsVisible = ref(false);
 const quizId = ref<number | null>(null),
   quizRestart = ref(false),
   quizPanelRef = ref<any>();
@@ -252,7 +255,6 @@ function closeMindMap() {
 const SourcePanel = defineAsyncComponent(() => import("../features/reader/SourcePanel.vue"));
 
 const chatRef = ref<any>(null);
-const modelSettingsRef = ref<InstanceType<typeof ModelSettingsDialog>>();
 const sidebarRef = ref<any>(null);
 const workbenchRef = ref<any>(null);
 const currentChatId = ref<number | null>(null);
@@ -386,8 +388,16 @@ const onHistoryLoaded = (id: number) => {
   knowledgeBaseId.value = id;
 };
 
-const openSettings = () => {
-  modelSettingsRef.value?.open();
+const openSettings = async () => {
+  modelSettingsMounted.value = true;
+  modelSettingsVisible.value = true;
+  try {
+    await loadModelSettingsDialog();
+  } catch (e) {
+    modelSettingsVisible.value = false;
+    console.error(e);
+    toast.error("模型设置加载失败，请稍后重试");
+  }
 };
 
 const selectChat = async (id: number) => {

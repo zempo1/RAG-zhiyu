@@ -40,6 +40,18 @@ export default defineConfig({
     include: ["spark-md5", "pdfjs-dist", "pdfjs-dist/web/pdf_viewer.mjs"],
   },
   server: {
+    // 开发服务器启动后预先转换工作台及其异步入口，避免首次登录时才集中编译。
+    warmup: {
+      clientFiles: [
+        "src/pages/WorkspacePage.vue",
+        "src/features/upload/Upload.vue",
+        "src/features/quiz/QuizWorkbench.vue",
+        "src/features/quiz/ReviewWorkbench.vue",
+        "src/features/flashcard/FlashcardViewer.vue",
+        "src/features/settings/ModelSettingsDialog.vue",
+        "src/features/account/ChangePasswordDialog.vue",
+      ],
+    },
     proxy: {
       "/api": {
         target: "http://localhost:8080",

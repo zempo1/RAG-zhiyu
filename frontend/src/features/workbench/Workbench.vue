@@ -152,6 +152,7 @@
     </template>
 
     <FlashcardViewer
+      v-if="flashcardViewerVisible"
       v-model="flashcardViewerVisible"
       :content="currentFlashcard?.content ?? ''"
       :doc-name="currentFlashcard?.documentName ?? ''"
@@ -160,16 +161,21 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch, onBeforeUnmount, type Ref, computed, nextTick } from "vue";
+import {
+  ref,
+  watch,
+  onBeforeUnmount,
+  type Ref,
+  computed,
+  nextTick,
+  defineAsyncComponent,
+} from "vue";
 import { ArrowLeft, ArrowRight, Grid, Connection, Memo } from "@element-plus/icons-vue";
 import { getTask, retryTask } from "../../api/knowledge-bases";
 import type { ProcessingTask } from "../../api/knowledge-bases";
 import request from "../../utils/request";
-import FlashcardViewer from "../flashcard/FlashcardViewer.vue";
-import QuizWorkbench from "../quiz/QuizWorkbench.vue";
 import GenerateSection from "./components/GenerateSection/GenerateSection.vue";
 import HistoryList from "./components/HistoryList/HistoryList.vue";
-import ReviewWorkbench from "../quiz/ReviewWorkbench.vue";
 import type { DocumentTarget } from "../reader/types";
 import {
   generateMindMap,
@@ -185,6 +191,10 @@ import {
 } from "../../api/analysis";
 import { useToast } from "../../composables/useToast";
 import { useConfirm } from "../../composables/useConfirm";
+
+const FlashcardViewer = defineAsyncComponent(() => import("../flashcard/FlashcardViewer.vue"));
+const QuizWorkbench = defineAsyncComponent(() => import("../quiz/QuizWorkbench.vue"));
+const ReviewWorkbench = defineAsyncComponent(() => import("../quiz/ReviewWorkbench.vue"));
 
 const props = defineProps<{
   uploadedFileName: string;
@@ -217,9 +227,9 @@ const tabs: {
   { key: "review", label: "错题整理" },
 ];
 const activeTab = ref<"mindmap" | "flashcard" | "quiz" | "review">("mindmap");
-const reviewWorkspaceRef = ref<InstanceType<typeof ReviewWorkbench>>();
+const reviewWorkspaceRef = ref<any>();
 const panel = ref<HTMLElement>();
-const quizWorkspaceRef = ref<InstanceType<typeof QuizWorkbench>>();
+const quizWorkspaceRef = ref<any>();
 const localCollapsed = ref(false);
 const isCollapsed = computed({
   get: () => props.collapsed ?? localCollapsed.value,

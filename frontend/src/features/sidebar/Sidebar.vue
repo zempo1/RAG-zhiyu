@@ -169,6 +169,7 @@
     </div>
 
     <ChangePasswordDialog
+      v-if="changePasswordVisible"
       v-model="changePasswordVisible"
       :current-username="username"
       :avatar-url="avatarUrl"
@@ -180,9 +181,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from "vue";
+import { ref, computed, defineAsyncComponent } from "vue";
 import Upload from "../upload/Upload.vue";
-import ChangePasswordDialog from "../account/ChangePasswordDialog.vue";
 import { useAccountAvatar } from "../account/useAccountAvatar";
 import { theme, setTheme, type Theme } from "../../composables/useTheme";
 import {
@@ -206,6 +206,10 @@ import { useToast } from "../../composables/useToast";
 import type { ChatItem } from "../../types";
 import request from "../../utils/request";
 import type { DocumentTarget } from "../reader/types";
+
+const ChangePasswordDialog = defineAsyncComponent(
+  () => import("../account/ChangePasswordDialog.vue"),
+);
 
 const props = defineProps<{
   username: string;

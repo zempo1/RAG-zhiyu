@@ -162,3 +162,44 @@ test("不勾选提交 autoLogin=false，刷新后通过刷新 Cookie 自动恢�
   expect(refreshCalls).toBe(2);
   expect(await page.evaluate(() => localStorage.getItem("token"))).toBeNull();
 });
+
+test("登录成功提示等工作台挂载后再出现", async ({ page }) => {
+  let releaseWorkspace!: () => void;
+  const workspaceGate = new Promise<void>((resolve) => {
+    releaseWorkspace = resolve;
+  });
+  let workspaceRequested = false;
+  await page.route("**/src/pages/WorkspacePage.vue*", async (route) => {
+    workspaceRequested = true;
+    await workspaceGate;
+    await route.continue();
+  });
+  await page.route("**/api/**", async (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (!pathname.startsWith("/api/")) return route.continue();
+    if (pathname === "/api/auth/refresh") {
+      return route.fulfill({ status: 401, json: { code: 401, message: "未登录或登录已过期" } });
+    }
+    if (pathname === "/api/auth/login") {
+      return route.fulfill({
+        json: { code: 200, data: { token: "access-only", username: "alice" } },
+      });
+    }
+    return route.fulfill({ json: { code: 200, data: [] } });
+  });
+  await page.goto("/login", { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "立即开始" }).click();
+  await page.getByPlaceholder("用户名").fill("alice");
+  await page.getByPlaceholder("密码").fill("secret123");
+  try {
+    await page.getByRole("button", { name: "登录", exact: true }).click();
+    await expect.poll(() => workspaceRequested).toBe(true);
+    await expect(page.getByRole("button", { name: /正在进入工作台/ })).toBeVisible();
+    await expect(page.locator(".toast-success")).toHaveCount(0);
+    expect(new URL(page.url()).pathname).toBe("/login");
+  } finally {
+    releaseWorkspace();
+  }
+  await expect(page.locator(".app-layout")).toBeVisible();
+  await expect(page.locator(".toast-success")).toContainText("登录成功");
+});
