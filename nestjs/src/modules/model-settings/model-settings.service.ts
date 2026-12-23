@@ -17,7 +17,7 @@ import {
 } from "./runtime/model-runtime";
 
 export interface SaveModelSetting {
-  provider: Exclude<ModelProvider, "local">;
+  provider: ModelProvider;
   baseUrl: string;
   model: string;
   apiKey?: string;

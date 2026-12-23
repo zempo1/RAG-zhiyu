@@ -3,12 +3,7 @@ import { Injectable } from "@nestjs/common";
 import { withoutSourceGeometry } from "../documents/parsers/pdf/layout/source-anchors";
 import { ConfigService } from "@nestjs/config";
 import { QdrantClient } from "@qdrant/js-client-rest";
-import {
-  currentModelProfile,
-  legacyModelProfile,
-  ModelProfile,
-  profileFingerprint,
-} from "../embeddings/model-profile";
+import { currentModelProfile, ModelProfile, profileFingerprint } from "../embeddings/model-profile";
 import { Match, SearchScope, Segment, VectorStore } from "./vector-store.interface";
 import { pointId } from "./point-id";
 

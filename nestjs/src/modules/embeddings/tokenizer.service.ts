@@ -1,8 +1,6 @@
 /** 按配置统计或估算模型输入的 token 数量。 */
 import { Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { existsSync } from "node:fs";
-import { isAbsolute } from "node:path";
 
 export interface TokenWindow {
   text: string;
@@ -12,9 +10,10 @@ export interface TokenWindow {
 }
 @Injectable()
 export class TokenizerService {
-  private readonly loaded = new Map<string, Promise<any>>();
   constructor(private readonly config: ConfigService) {}
-  private async tokenizer(id?: string) {
+  private tokenizer(id?: string): {
+    encode(text: string, options?: { add_special_tokens?: boolean }): { length: number };
+  } {
     const name =
       id ||
       this.config.get<string>("CHAT_TOKENIZER") ||
@@ -32,23 +31,12 @@ export class TokenizerService {
         throw new Error("测试 tokenizer 仅可用于 memory 模式");
       return { encode: (text: string) => Array.from(text) };
     }
-    if (isAbsolute(name) && !existsSync(name)) throw new Error("Tokenizer 路径不存在");
-    if (!this.loaded.has(name))
-      this.loaded.set(
-        name,
-        (async () => {
-          const { AutoTokenizer, env } = await import("@huggingface/transformers");
-          env.cacheDir = this.config.get("MODEL_CACHE_DIR") || ".cache/models";
-          return AutoTokenizer.from_pretrained(name, { local_files_only: true });
-        })().catch((error) => {
-          this.loaded.delete(name);
-          throw error;
-        }),
-      );
-    return this.loaded.get(name)!;
+    throw new Error(
+      `不支持的 tokenizer 标识：${name}；仅支持 estimate:utf8-v1 或 memory 模式下的 test:unicode-v1`,
+    );
   }
   async count(text: string, tokenizerId?: string) {
-    const tokenizer = await this.tokenizer(tokenizerId);
+    const tokenizer = this.tokenizer(tokenizerId);
     return tokenizer.encode(text, { add_special_tokens: false }).length as number;
   }
   async windows(
@@ -58,7 +46,7 @@ export class TokenizerService {
     tokenizerId?: string,
   ): Promise<TokenWindow[]> {
     if (max <= overlap || overlap < 0) throw new Error("Invalid token window");
-    const tokenizer = await this.tokenizer(tokenizerId);
+    const tokenizer = this.tokenizer(tokenizerId);
     const count = (value: string) => tokenizer.encode(value, { add_special_tokens: false }).length;
     const positions = [0];
     for (const char of text) positions.push(positions.at(-1)! + char.length);

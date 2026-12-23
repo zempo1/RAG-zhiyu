@@ -13,7 +13,7 @@ Node.js >=22.21.1。API 与 Worker 共用代码、MySQL 和原件目录；Qdrant
     npm install
     Copy-Item .env.example .env
 
-填写 DB_USER、DB_PASSWORD、JWT_SECRET（至少 32 字符）；CHAT_API_KEY 可以由服务端配置，也可以由前端通过 X-Api-Key 按请求提供。新索引默认使用百炼 qwen3.7-text-embedding-flash（1024 维），重排使用 qwen3.7-text-rerank；旧 MiniLM 384 维索引保留兼容。配置详情见 ../docs/rag-quality-deployment.md。
+填写 DB_USER、DB_PASSWORD、JWT_SECRET（至少 32 字符）；CHAT_API_KEY 可以由服务端配置，也可以由前端通过 X-Api-Key 按请求提供。向量化仅通过远程 Embedding API（百炼或硅基流动），默认使用硅基流动 BAAI/bge-m3（1024 维）；重排使用 qwen3.7-text-rerank。本地 MiniLM 384 维方案已移除，旧本地索引需重新索引或重建知识库。配置详情见 ../docs/rag-quality-deployment.md。
 
 已有数据库：
 
@@ -42,23 +42,23 @@ Node.js >=22.21.1。API 与 Worker 共用代码、MySQL 和原件目录；Qdrant
 
 生产环境先 npm run build，再分别执行 npm run start:prod 和 npm run start:worker。两进程必须使用相同数据库、模型配置、QUEUE_PREFIX、QDRANT_COLLECTION、ORIGINALS_DIR 和 PAGE_ASSETS_DIR。默认开发脚本监视已编译输出；API 的编译监视会同步更新 Worker 所用代码。
 
-| 配置                           | 默认值 / 说明                                      |
-| ------------------------------ | -------------------------------------------------- |
-| PORT                           | 8080                                               |
-| STORAGE_DRIVER                 | mysql                                              |
-| VECTOR_DRIVER                  | qdrant；memory 仅用于临时演示或测试                |
-| QDRANT_URL / QDRANT_COLLECTION | http://127.0.0.1:6333 / rag                        |
-| QDRANT_API_KEY                 | 可选，不传到浏览器                                 |
-| QUEUE_DRIVER / REDIS_URL       | bullmq / redis://127.0.0.1:6379                    |
-| QUEUE_PREFIX                   | ai-rag，多个环境应使用不同值                       |
-| ORIGINALS_DIR                  | .data/originals，必须持久化并由 API、Worker 共享   |
-| UPLOAD_TEMP_DIR                | .tmp/uploads，分片续传临时目录                     |
-| MODEL_CACHE_DIR                | .cache/models，首次运行需下载模型                  |
-| EMBEDDING_MODEL                | Xenova/all-MiniLM-L6-v2，384 维                    |
-| EMBEDDING_REVISION             | .env.example 中固定提交版本                        |
-| INDEX_RETENTION_MS             | 600000，旧版及删除索引保留十分钟以支持进行中的问答 |
-| MAX_DOCUMENT_BYTES             | 134217728；单个 HTTP multipart 请求仍限 10 MiB     |
-| DB_TIMEZONE                    | +08:00                                             |
+| 配置                           | 默认值 / 说明                                       |
+| ------------------------------ | --------------------------------------------------- |
+| PORT                           | 8080                                                |
+| STORAGE_DRIVER                 | mysql                                               |
+| VECTOR_DRIVER                  | qdrant；memory 仅用于临时演示或测试                 |
+| QDRANT_URL / QDRANT_COLLECTION | http://127.0.0.1:6333 / rag                         |
+| QDRANT_API_KEY                 | 可选，不传到浏览器                                  |
+| QUEUE_DRIVER / REDIS_URL       | bullmq / redis://127.0.0.1:6379                     |
+| QUEUE_PREFIX                   | ai-rag，多个环境应使用不同值                        |
+| ORIGINALS_DIR                  | .data/originals，必须持久化并由 API、Worker 共享    |
+| UPLOAD_TEMP_DIR                | .tmp/uploads，分片续传临时目录                      |
+| EMBEDDING_PROVIDER             | siliconflow 或 dashscope，仅支持远程 API            |
+| EMBEDDING_MODEL                | BAAI/bge-m3（硅基流动默认）或百炼模型，默认 1024 维 |
+| EMBEDDING_REVISION             | api-v1                                              |
+| INDEX_RETENTION_MS             | 600000，旧版及删除索引保留十分钟以支持进行中的问答  |
+| MAX_DOCUMENT_BYTES             | 134217728；单个 HTTP multipart 请求仍限 10 MiB      |
+| DB_TIMEZONE                    | +08:00                                              |
 
 MySQL 默认连接 127.0.0.1:3306/ai_rag，DB_USER、DB_PASSWORD 必填。聊天默认使用 .env.example 的 OpenAI 兼容地址及模型名称，请按账号实际可用模型设置。
 
@@ -67,7 +67,7 @@ MySQL 默认连接 127.0.0.1:3306/ai_rag，DB_USER、DB_PASSWORD 必填。聊天
 ## 处理与一致性规则
 
 - 上传和分片合并返回 HTTP 202，data 中含 documentId、taskId、knowledgeBaseId、filename；这只表示原件已接收。任务完成后文档才可检索。
-- MySQL 任务是持久 outbox。分发器每秒补投，队列只保存任务 ID，支持 Redis 暂不可用及 Worker 重启恢复。默认每个 Worker 同时处理一份文档，Embedding 每批 16 个片段。
+- MySQL 任务是持久 outbox。分发器每秒补投，队列只保存任务 ID，支持 Redis 暂不可用及 Worker 重启恢复。默认每个 Worker 同时处理一份文档，远程 Embedding 每批 10 个片段，单文档最多 2 批并发。
 - 任务报告 queued/parsing/chunking/embedding/indexing/completed 等阶段及 completed/total；不能计量的阶段 total=null。
 - 可恢复错误最多自动尝试三次，指数退避；格式错误直接失败。手动重试复用索引版本，稳定 point ID 避免重复向量。全库失败子任务通过父任务重试。
 - 每份文档有 active 与 desired 索引版本，最后接受的替换为目标。新版本所有写入成功并确认可查询后发布；失败继续使用旧版。
@@ -111,7 +111,6 @@ POST /api/chat 返回 answer/citations；POST /api/stream-chat 保留默认 toke
     npm run build
     npm test
     npm run test:e2e
-    npm run test:embedding
 
 真实服务集成测试，项目根目录先启动专用测试容器：
 
@@ -121,13 +120,14 @@ POST /api/chat 返回 answer/citations；POST /api/stream-chat 保留默认 toke
 
     npm run test:integration
 
-测试默认使用专用端口 13306/16379/16333，仅创建和删除本次随机命名的测试数据库、collection 及队列；不会读取 .env 业务数据库凭据。测试中的 MySQL、Redis、Qdrant 与独立 Worker 均为真实服务，Embedding 和 LLM 使用固定测试响应；真实本地模型另由 test:embedding 验证。可使用 TEST_DB_HOST/TEST_DB_PORT/TEST_DB_PASSWORD/TEST_REDIS_URL/TEST_QDRANT_URL 覆盖测试服务连接。
+测试默认使用专用端口 13306/16379/16333，仅创建和删除本次随机命名的测试数据库、collection 及队列；不会读取 .env 业务数据库凭据。测试中的 MySQL、Redis、Qdrant 与独立 Worker 均为真实服务，Embedding 和 LLM 使用固定测试响应，不调用真实付费模型。可使用 TEST_DB_HOST/TEST_DB_PORT/TEST_DB_PASSWORD/TEST_REDIS_URL/TEST_QDRANT_URL 覆盖测试服务连接。
 
 前端执行 npm test 验证 SSE 跨块和中文解码，npm run build 验证 Vue/TypeScript 与生产打包。答辩评估样例见 ../docs/evaluation。
 
 前端 npm run test:e2e 使用本机 Edge 无头浏览器，验证引用抽屉、流式中断、跨库筛选重置、替换完成及失败重试、已删除知识库的历史只读。接口为受控测试响应，不访问用户账号。
 
 默认集成测试会短暂停止并恢复专用 redis-test 容器，验证 MySQL outbox 补投；不操作日常 redis 服务。设置 TEST_REDIS_RESTART=0 可跳过该项；覆盖 TEST_REDIS_URL 时默认跳过。测试结束后可在项目根目录执行 docker compose --profile test stop mysql-test redis-test qdrant-test 停止专用测试容器。
+
 # 智能测验
 
 `QuizzesModule` 与已有摘要接口并存，题集使用 `quizzes`，练习记录使用 `quiz_attempts`。已有数据库运行 `npm run schema:upgrade`，空数据库运行 `npm run migration:run`；升级脚本包含可重复执行的 `Quizzes1794873600000`，应用启动仍只检查结构。升级不会清理旧摘要、旧题集和历史成绩。

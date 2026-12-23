@@ -47,7 +47,10 @@ async function main() {
   const { RagService } = require("../dist/modules/rag/rag.service");
   const { SummaryService } = require("../dist/modules/rag/summary.service");
   const { LlmService } = require("../dist/modules/llm/llm.service");
-  const { normalizeCitations, NO_CONTEXT_ANSWER } = require("../dist/modules/rag/citations/citations");
+  const {
+    normalizeCitations,
+    NO_CONTEXT_ANSWER,
+  } = require("../dist/modules/rag/citations/citations");
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), "rag-quality-eval-"));
   const config = new ConfigService(
     validateConfig({
@@ -227,7 +230,6 @@ async function main() {
     }
     report.status = "completed_requires_review";
   } finally {
-    await embeddings.onModuleDestroy();
     await fs.rm(temp, { recursive: true, force: true });
     const output = path.resolve(".tmp/quality-evaluation-" + Date.now() + ".json");
     await fs.mkdir(path.dirname(output), { recursive: true });

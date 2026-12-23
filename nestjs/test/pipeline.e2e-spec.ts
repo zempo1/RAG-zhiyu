@@ -22,7 +22,7 @@ import { QdrantClient } from "@qdrant/js-client-rest";
 import { Queue } from "bullmq";
 import { embeddingFingerprint } from "../src/modules/vector-store/qdrant-vector-store.service";
 import { QdrantVectorStore } from "../src/modules/vector-store/qdrant-vector-store.service";
-import { legacyModelProfile, ModelProfile } from "../src/modules/embeddings/model-profile";
+import { currentModelProfile } from "../src/modules/embeddings/model-profile";
 import { RagQuality1793491200000 } from "../src/persistence/migrations/1793491200000-rag-quality";
 
 const enabled = process.env.RAG_INTEGRATION === "1";
@@ -104,8 +104,8 @@ const enabled = process.env.RAG_INTEGRATION === "1";
       const module = await Test.createTestingModule({ imports: [AppModule] })
         .overrideProvider(EmbeddingsService)
         .useValue({
-          embedDocuments: async (texts: string[]) => texts.map(() => [1, ...Array(383).fill(0)]),
-          embedQuery: async () => [1, ...Array(383).fill(0)],
+          embedDocuments: async (texts: string[]) => texts.map(() => [1, ...Array(1023).fill(0)]),
+          embedQuery: async () => [1, ...Array(1023).fill(0)],
         })
         .overrideProvider(LlmService)
         .useValue(
@@ -163,23 +163,33 @@ const enabled = process.env.RAG_INTEGRATION === "1";
       if (directory) await rm(directory, { recursive: true, force: true });
     }, 30000);
 
-    it("keeps real legacy384 and api1024 vector spaces independent without external model calls", async () => {
+    it("keeps remote vector spaces independent without external model calls", async () => {
       const vectors = new QdrantVectorStore(
         new ConfigService({
           QDRANT_URL: process.env.QDRANT_URL,
           QDRANT_COLLECTION: process.env.QDRANT_COLLECTION,
-          EMBEDDING_PROVIDER: "local",
+          EMBEDDING_PROVIDER: "siliconflow",
         }),
       );
-      const legacy = legacyModelProfile();
-      const api: ModelProfile = {
-        provider: "dashscope",
-        model: "text-embedding-v4",
-        revision: "api-v1",
-        dimensions: 1024,
-        tokenizer: "/test/tokenizer",
-        chunkingVersion: "tokens-v1",
-      };
+      const api = currentModelProfile(
+        new ConfigService({
+          EMBEDDING_PROVIDER: "dashscope",
+          EMBEDDING_MODEL: "text-embedding-v4",
+          EMBEDDING_DIMENSIONS: 1024,
+          EMBEDDING_TOKENIZER: "estimate:utf8-v1",
+        }),
+      );
+      const siliconflow = currentModelProfile(
+        new ConfigService({
+          EMBEDDING_PROVIDER: "siliconflow",
+          EMBEDDING_MODEL: "BAAI/bge-m3",
+          EMBEDDING_REVISION: "api-v1",
+          EMBEDDING_DIMENSIONS: 1024,
+          EMBEDDING_TOKENIZER: "estimate:utf8-v1",
+        }),
+      );
+      expect(api.dimensions).toBe(1024);
+      expect(siliconflow.dimensions).toBe(1024);
       const segment = {
         userId: 777,
         knowledgeBaseId: 888,
@@ -191,25 +201,25 @@ const enabled = process.env.RAG_INTEGRATION === "1";
         filename: "space-test.md",
         text: "向量空间测试",
       };
-      await vectors.addAll([[1, ...Array(383).fill(0)]], [segment], legacy);
+      await vectors.addAll([[1, ...Array(1023).fill(0)]], [segment], api);
       await vectors.addAll(
         [[1, ...Array(1023).fill(0)]],
         [{ ...segment, indexRevisionId: 10001, chunkId: 20001 }],
-        api,
+        siliconflow,
       );
       const baseScope = { userId: 777, knowledgeBaseId: 888 };
       expect(
-        await vectors.search([1, ...Array(383).fill(0)], 5, 0, {
+        await vectors.search([1, ...Array(1023).fill(0)], 5, 0, {
           ...baseScope,
           indexRevisionIds: [10000],
-          modelProfile: legacy,
+          modelProfile: api,
         }),
       ).toHaveLength(1);
       expect(
         await vectors.search([1, ...Array(1023).fill(0)], 5, 0, {
           ...baseScope,
           indexRevisionIds: [10001],
-          modelProfile: api,
+          modelProfile: siliconflow,
         }),
       ).toHaveLength(1);
       expect(
@@ -217,15 +227,15 @@ const enabled = process.env.RAG_INTEGRATION === "1";
           ...baseScope,
           userId: 778,
           indexRevisionIds: [10001],
-          modelProfile: api,
+          modelProfile: siliconflow,
         }),
       ).toHaveLength(0);
-      await vectors.removeRevision(10001, 777, api);
+      await vectors.removeRevision(10001, 777, siliconflow);
       expect(
-        await vectors.search([1, ...Array(383).fill(0)], 5, 0, {
+        await vectors.search([1, ...Array(1023).fill(0)], 5, 0, {
           ...baseScope,
           indexRevisionIds: [10000],
-          modelProfile: legacy,
+          modelProfile: api,
         }),
       ).toHaveLength(1);
     });
@@ -265,8 +275,10 @@ const enabled = process.env.RAG_INTEGRATION === "1";
       const indexed = (await store.get("documents", documentId))!;
       const revision = (await store.get("indexRevisions", indexed.activeIndexRevisionId))!;
       expect(revision.modelProfile).toMatchObject({
-        provider: "local",
-        dimensions: 384,
+        provider: "siliconflow",
+        model: "BAAI/bge-m3",
+        dimensions: 1024,
+        tokenizer: "estimate:utf8-v1",
         chunkingVersion: "semantic-v2",
       });
       const indexedChunks = await store.list("chunks", { indexRevisionId: revision.id });

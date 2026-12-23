@@ -31,7 +31,7 @@
 | 向量维度        | 1024                            |
 | 发送 dimensions | 关闭                            |
 
-保存后，已有文档需要从文档管理中「重新索引」或「重建知识库」。系统不会自动重建。只更换同一服务的 Key 无需重建。重建逐文档发布，失败文件保留旧索引；检索范围包含不兼容旧索引时会提示先重建，通用聊天、原文和历史回答仍可使用。
+保存后，已有文档需要从文档管理中「重新索引」或「重建知识库」。系统不会自动重建。只更换同一服务的 Key 无需重建。重建逐文档发布，失败文件保留旧索引；检索范围包含不兼容旧索引时会提示先重建，通用聊天、原文和历史回答仍可使用。旧的本地 MiniLM 384 维索引已停用，向量检索前会明确提示重新索引或重建知识库。
 
 已有任务继续使用接收时的配置，包括重试。修改配置后请新建任务，或通过重新索引/重建使用新配置；「重试」继续使用旧任务的配置。
 
@@ -51,7 +51,7 @@ Key 与后台任务的模型快照使用 AES-256-GCM 加密，密钥由现有 `J
 - `GET /api/admin/model-settings`、`PUT /api/admin/model-settings/:role`、`DELETE /api/admin/model-settings/:role`：管理员查看、保存和清除全站覆盖项。
 - `POST /api/admin/model-settings/:role/test`：管理员验证候选配置，测试不会写入数据库。
 
-`role` 为 `chat`、`agent`、`vision`、`queryPlan`、`embedding`、`rerank`。自定义协议为 `dashscope`、`siliconflow`、`openai-compatible`；重排仅支持前两种。`baseUrl` 在重排用途表示完整接口 URL。
+`role` 为 `chat`、`agent`、`vision`、`queryPlan`、`embedding`、`rerank`。自定义协议为 `dashscope`、`siliconflow`、`openai-compatible`；重排仅支持前两种。向量化只提供远程 API 协议，不再提供本地模型选项。`baseUrl` 在重排用途表示完整接口 URL。
 
 请求通过 AsyncLocalStorage 绑定账号和不可变配置快照。后台问答及索引任务恢复加密快照，不依赖 API 进程的内存配置。索引记录非敏感模型身份；旧索引指纹保持兼容，历史远程索引的地址按原环境地址解释。
 

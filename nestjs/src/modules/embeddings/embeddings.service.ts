@@ -1,12 +1,7 @@
-/** 实现业务处理；所属能力：将文本转换为向量，管理模型配置和 token 计数。 */
-import { Injectable, OnModuleDestroy } from "@nestjs/common";
+/** 将文本通过远程 Embedding API 转换为向量，并管理模型配置。 */
+import { Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import {
-  currentModelProfile,
-  legacyModelProfile,
-  ModelProfile,
-  assertTokenizerProfile,
-} from "./model-profile";
+import { currentModelProfile, ModelProfile } from "./model-profile";
 import { TokenizerService } from "./tokenizer.service";
 import { RequestScheduler } from "../../common/request-scheduler";
 import { retryTransientRequest } from "../../common/transient-request";
@@ -17,36 +12,11 @@ export const REMOTE_EMBEDDING_CONCURRENCY = 2;
 const remoteRequests = new RequestScheduler(REMOTE_EMBEDDING_CONCURRENCY);
 
 @Injectable()
-export class EmbeddingsService implements OnModuleDestroy {
-  private extractor?: Promise<any>;
-
-  private queue: Promise<unknown> = Promise.resolve();
-
+export class EmbeddingsService {
   constructor(private readonly config: ConfigService) {}
 
   currentProfile() {
     return currentModelProfile(this.config);
-  }
-  legacyProfile() {
-    return legacyModelProfile(this.config);
-  }
-
-  private load(): Promise<any> {
-    // 延迟加载并复用模型；加载失败清空 Promise，让下一次请求可以重新尝试。
-    if (!this.extractor)
-      this.extractor = (async () => {
-        const { env, pipeline } = await import("@huggingface/transformers");
-        env.cacheDir = this.config.getOrThrow("MODEL_CACHE_DIR");
-        return pipeline("feature-extraction", legacyModelProfile(this.config).model, {
-          revision: legacyModelProfile(this.config).revision,
-          dtype: "fp32",
-          device: "cpu",
-        });
-      })().catch((error) => {
-        this.extractor = undefined;
-        throw error;
-      });
-    return this.extractor;
   }
 
   async embedDocuments(
@@ -55,41 +25,12 @@ export class EmbeddingsService implements OnModuleDestroy {
     signal?: AbortSignal,
   ): Promise<number[][]> {
     signal?.throwIfAborted();
-    assertTokenizerProfile(profile);
-    if (profile.provider !== "local") {
-      try {
-        return await this.remote(texts, profile, signal);
-      } catch (error) {
-        throw redactModelError(this.config, error);
-      }
-    }
     if (!texts.length) return [];
-    const run = async () => {
-      signal?.throwIfAborted();
-      const extractor = await this.load();
-      signal?.throwIfAborted();
-      const vectors: number[][] = [];
-      for (let i = 0; i < texts.length; i += 16) {
-        signal?.throwIfAborted();
-        const tensor = await extractor(texts.slice(i, i + 16), {
-          pooling: "mean",
-          normalize: true,
-        });
-        signal?.throwIfAborted();
-        const batch = tensor.tolist() as number[][];
-        if (
-          batch.length !== Math.min(16, texts.length - i) ||
-          batch.some((v) => v.length !== 384 || !v.every(Number.isFinite))
-        )
-          throw new Error("Invalid MiniLM embedding response");
-        vectors.push(...batch);
-      }
-      return vectors;
-    };
-    // 本地模型推理串行执行以控制资源；失败被吸收后不影响后续请求继续排队。
-    const pending = this.queue.then(run, run);
-    this.queue = pending.catch(() => undefined);
-    return pending;
+    try {
+      return await this.remote(texts, profile, signal);
+    } catch (error) {
+      throw redactModelError(this.config, error);
+    }
   }
 
   async embedQuery(
@@ -167,13 +108,5 @@ export class EmbeddingsService implements OnModuleDestroy {
       all.push(...rows.map((r) => r.embedding));
     }
     return all;
-  }
-
-  async onModuleDestroy(): Promise<void> {
-    await this.queue.catch(() => undefined);
-    if (this.extractor) {
-      const extractor = await this.extractor;
-      await extractor.dispose();
-    }
   }
 }

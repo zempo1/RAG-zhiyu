@@ -97,8 +97,7 @@ export function validateConfig(input: Record<string, unknown>): Record<string, a
   })) {
     const raw = c[key] === undefined ? fallback : c[key];
     if (
-      (typeof raw !== "number" &&
-        (typeof raw !== "string" || !/^\d+(\.\d+)?$/.test(raw.trim()))) ||
+      (typeof raw !== "number" && (typeof raw !== "string" || !/^\d+(\.\d+)?$/.test(raw.trim()))) ||
       !Number.isFinite(Number(raw)) ||
       Number(raw) < 0 ||
       Number(raw) > 1
@@ -113,24 +112,15 @@ export function validateConfig(input: Record<string, unknown>): Record<string, a
     throw new Error("VISION_FALLBACK_PROMPT_VERSION must be nonempty");
   c.VISION_FALLBACK_CACHE_DIR = resolve(c.VISION_FALLBACK_CACHE_DIR || ".data/vision-fallback");
   c.PAGE_ASSETS_DIR = resolve(c.PAGE_ASSETS_DIR || ".data/pages");
-  c.EMBEDDING_PROVIDER ||= c.STORAGE_DRIVER === "memory" ? "local" : "siliconflow";
-  if (!["local", "dashscope", "siliconflow"].includes(c.EMBEDDING_PROVIDER))
-    throw new Error("Invalid EMBEDDING_PROVIDER");
+  c.EMBEDDING_PROVIDER ||= "siliconflow";
+  if (!["dashscope", "siliconflow"].includes(c.EMBEDDING_PROVIDER))
+    throw new Error("EMBEDDING_PROVIDER 仅支持 dashscope 或 siliconflow（远程 API）");
   c.EMBEDDING_MODEL ||=
-    c.EMBEDDING_PROVIDER === "local"
-      ? "Xenova/all-MiniLM-L6-v2"
-      : c.EMBEDDING_PROVIDER === "siliconflow"
-        ? "BAAI/bge-m3"
-        : "qwen3.7-text-embedding-flash";
-  c.EMBEDDING_REVISION ||=
-    c.EMBEDDING_PROVIDER === "local" ? "6fa4bf687ce79106377b66d10009c0e513715e24" : "api-v1";
-  c.EMBEDDING_DIMENSIONS = Number(
-    c.EMBEDDING_DIMENSIONS || (c.EMBEDDING_PROVIDER === "local" ? 384 : 1024),
-  );
+    c.EMBEDDING_PROVIDER === "siliconflow" ? "BAAI/bge-m3" : "qwen3.7-text-embedding-flash";
+  c.EMBEDDING_REVISION ||= "api-v1";
+  c.EMBEDDING_DIMENSIONS = Number(c.EMBEDDING_DIMENSIONS || 1024);
   if (![64, 128, 256, 384, 512, 768, 1024, 1536, 2048].includes(c.EMBEDDING_DIMENSIONS))
     throw new Error("Invalid EMBEDDING_DIMENSIONS");
-  if (c.EMBEDDING_PROVIDER === "local" && c.EMBEDDING_DIMENSIONS !== 384)
-    throw new Error("旧 MiniLM 模型仅支持 384 维");
   if (c.EMBEDDING_PROVIDER === "dashscope" && c.EMBEDDING_DIMENSIONS === 384)
     throw new Error("远程 Embedding 模型不支持 384 维，请选择 1024 等受支持维度");
   if (
@@ -150,7 +140,6 @@ export function validateConfig(input: Record<string, unknown>): Record<string, a
     if (!["https:", "http:"].includes(new URL(c[key]).protocol))
       throw new Error(key + " must be HTTP(S)");
   }
-  c.MODEL_CACHE_DIR = resolve(c.MODEL_CACHE_DIR || ".cache/models");
   c.UPLOAD_TEMP_DIR = resolve(c.UPLOAD_TEMP_DIR || ".tmp/uploads");
   c.ORIGINALS_DIR = resolve(c.ORIGINALS_DIR || ".data/originals");
   c.VECTOR_DRIVER ||= c.STORAGE_DRIVER === "memory" ? "memory" : "qdrant";

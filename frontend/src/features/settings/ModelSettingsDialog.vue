@@ -52,12 +52,6 @@
               :disabled="busy"
               @change="chooseProvider"
             >
-              <el-option
-                v-if="draft.provider === 'local'"
-                label="本地模型（服务端默认）"
-                value="local"
-                disabled
-              />
               <el-option label="阿里云百炼" value="dashscope" />
               <el-option label="硅基流动" value="siliconflow" />
               <el-option v-if="role !== 'rerank'" label="智谱 BigModel" value="zhipu" />
@@ -72,7 +66,7 @@
             <el-input
               id="model-base-url"
               v-model="draft.baseUrl"
-              :disabled="busy || draft.provider === 'local'"
+              :disabled="busy"
               placeholder="https://api.siliconflow.cn/v1"
             />
             <span class="field-hint">{{
@@ -88,7 +82,7 @@
             <el-input
               id="model-name"
               v-model="draft.model"
-              :disabled="busy || draft.provider === 'local'"
+              :disabled="busy"
               placeholder="填写服务商提供的完整模型名称"
             />
           </el-form-item>
@@ -99,7 +93,7 @@
               type="password"
               show-password
               autocomplete="new-password"
-              :disabled="busy || draft.provider === 'local'"
+              :disabled="busy"
               :placeholder="canReuseKey ? '已配置，留空保持不变' : '请输入当前服务的 API Key'"
             />
             <span class="field-hint">{{
@@ -121,7 +115,7 @@
                 v-model="draft.dimensions"
                 :min="1"
                 :max="65536"
-                :disabled="busy || isBge || draft.provider === 'local'"
+                :disabled="busy || isBge"
               />
             </el-form-item>
             <el-form-item label="发送 dimensions" for="model-send-dimensions">
@@ -129,7 +123,7 @@
                 id="model-send-dimensions"
                 v-model="draft.sendDimensions"
                 aria-label="发送 dimensions"
-                :disabled="busy || isBge || draft.provider === 'local'"
+                :disabled="busy || isBge"
               />
             </el-form-item>
             <p class="field-hint" v-if="isBge">
@@ -143,9 +137,6 @@
             show-icon
             title="更换 API 地址、向量模型或维度后，已有文档需手动重建索引；只更换 Key 无需重建。"
           />
-          <p v-if="draft.provider === 'local'" class="field-hint">
-            选择远程接口协议后，可填写并保存新的向量模型配置。
-          </p>
         </el-form>
       </template>
       <el-alert
@@ -183,7 +174,11 @@
             @click="testConnection"
             >测试连接</el-button
           >
-          <el-button type="primary" :loading="action === 'save'" :disabled="cannotSave" @click="save"
+          <el-button
+            type="primary"
+            :loading="action === 'save'"
+            :disabled="cannotSave"
+            @click="save"
             >保存当前配置</el-button
           >
         </div>
@@ -271,9 +266,7 @@ const draft = reactive({
   dimensions: 1024,
   sendDimensions: true,
 });
-const cannotSave = computed(
-  () => busy.value || loading.value || !current.value || draft.provider === "local",
-);
+const cannotSave = computed(() => busy.value || loading.value || !current.value);
 const isBge = computed(
   () =>
     role.value === "embedding" &&

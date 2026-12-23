@@ -1,26 +1,27 @@
 import { ConfigService } from "@nestjs/config";
-import {
-  currentModelProfile,
-  legacyModelProfile,
-  profileFingerprint,
-} from "../src/modules/embeddings/model-profile";
+import { currentModelProfile, profileFingerprint } from "../src/modules/embeddings/model-profile";
 import { TokenizerService } from "../src/modules/embeddings/tokenizer.service";
 import { SourceUnitChunker } from "../src/modules/documents/chunkers/source-unit.chunker";
 import { paragraphBlocks } from "../src/modules/documents/parsers/parsed-document";
 import { EmbeddingsService } from "../src/modules/embeddings/embeddings.service";
 import { jest } from "@jest/globals";
 
-it("keeps the legacy vector space immutable and makes API profiles independent", () => {
+it("makes remote API profiles independent by provider and dimensions", () => {
   const config = new ConfigService({
     EMBEDDING_PROVIDER: "dashscope",
     EMBEDDING_MODEL: "text-embedding-v4",
     EMBEDDING_DIMENSIONS: 1024,
-    EMBEDDING_TOKENIZER: "/models/tokenizer",
+    EMBEDDING_TOKENIZER: "estimate:utf8-v1",
   });
-  expect(legacyModelProfile(config).dimensions).toBe(384);
   expect(currentModelProfile(config).dimensions).toBe(1024);
+  const sameModelOtherDimensions = new ConfigService({
+    EMBEDDING_PROVIDER: "dashscope",
+    EMBEDDING_MODEL: "text-embedding-v4",
+    EMBEDDING_DIMENSIONS: 768,
+    EMBEDDING_TOKENIZER: "estimate:utf8-v1",
+  });
   expect(profileFingerprint(currentModelProfile(config))).not.toBe(
-    profileFingerprint(legacyModelProfile(config)),
+    profileFingerprint(currentModelProfile(sameModelOtherDimensions)),
   );
 });
 
@@ -29,7 +30,7 @@ it("packs titles with content, preserves pages and records exact parent spans an
   const tokenizer = new TokenizerService(new ConfigService({ STORAGE_DRIVER: "memory" }));
   const blocks = paragraphBlocks(text, 1);
   const chunks = await new SourceUnitChunker().splitTokenStructured({ text, blocks }, tokenizer, {
-    ...legacyModelProfile(),
+    ...currentModelProfile(new ConfigService({ STORAGE_DRIVER: "memory" })),
     tokenizer: "test:unicode-v1",
   });
   expect(chunks.length).toBe(2);
@@ -70,7 +71,6 @@ it("validates API vector indexes and dimensions without calling live services", 
     await expect(service.embedQuery("限流")).rejects.toThrow("429");
   } finally {
     fetch.mockRestore();
-    await service.onModuleDestroy();
   }
 });
 
@@ -85,7 +85,9 @@ it("uses token-budgeted exact source windows and rejects unavailable tokenizers"
     expect(text.slice(window.start, window.end)).toBe(window.text);
     expect(window.tokenCount).toBeLessThanOrEqual(30);
   }
-  await expect(tokens.count("正文", "/definitely/missing/tokenizer")).rejects.toThrow();
+  await expect(tokens.count("正文", "/definitely/missing/tokenizer")).rejects.toThrow(
+    /不支持的 tokenizer 标识/,
+  );
 });
 
 it("runs without tokenizer files using an explicitly versioned conservative estimate", async () => {

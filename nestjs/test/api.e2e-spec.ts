@@ -49,8 +49,8 @@ describe("existing Vue API contract", () => {
       .useValue({})
       .overrideProvider(EmbeddingsService)
       .useValue({
-        embedDocuments: async (texts: string[]) => texts.map(() => [1, 0]),
-        embedQuery: async () => [1, 0],
+        embedDocuments: async (texts: string[]) => texts.map(() => [1, ...Array(1023).fill(0)]),
+        embedQuery: async () => [1, ...Array(1023).fill(0)],
       })
       .overrideProvider(LlmService)
       .useValue(
@@ -308,7 +308,10 @@ describe("existing Vue API contract", () => {
       .set(auth())
       .expect(200);
     expect(mastered.body.data.items).toMatchObject([{ quizId: quiz.id, status: "mastered" }]);
-    await api.delete(review).set({ Authorization: `Bearer ${other}` }).expect(404);
+    await api
+      .delete(review)
+      .set({ Authorization: `Bearer ${other}` })
+      .expect(404);
     await api.delete(review).set(auth()).expect(200);
     await api.get(review).set(auth()).expect(404);
     const previous = await api.get(path).set(auth()).expect(200);

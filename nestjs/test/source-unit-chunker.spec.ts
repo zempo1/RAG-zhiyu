@@ -5,7 +5,7 @@ import { TokenizerService } from "../src/modules/embeddings/tokenizer.service";
 import { currentModelProfile } from "../src/modules/embeddings/model-profile";
 import { LexicalIndex, searchLexical } from "../src/modules/rag/retrieval/retrieval-algorithms";
 
-const config = new ConfigService({ STORAGE_DRIVER: "memory", EMBEDDING_PROVIDER: "local" });
+const config = new ConfigService({ STORAGE_DRIVER: "memory" });
 const tokenizer = new TokenizerService(config);
 const profile = currentModelProfile(config);
 

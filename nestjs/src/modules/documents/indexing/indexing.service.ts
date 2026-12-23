@@ -1,9 +1,8 @@
 /** 执行解析、分块、向量化、索引发布及旧版本清理任务。 */
 import {
-  assertTokenizerProfile,
-  legacyModelProfile,
   ModelProfile,
   profileFingerprint,
+  requireStoredModelProfile,
 } from "../../embeddings/model-profile";
 import { TokenizerService } from "../../embeddings/tokenizer.service";
 import { Injectable, Logger, Optional } from "@nestjs/common";
@@ -346,12 +345,11 @@ export class IndexingService {
   private async index(task: Row, token: string, report?: (progress: object) => Promise<void>) {
     const revision = (await this.store.get("indexRevisions", task.indexRevisionId))!;
     if (!revision) throw new ApiError(409, "索引版本不存在");
-    const profile = (revision.modelProfile || legacyModelProfile(this.config)) as ModelProfile;
+    const profile = requireStoredModelProfile(revision.modelProfile);
     if (revision.embeddingFingerprint !== profileFingerprint(profile))
       throw new ApiError(409, "索引模型配置不匹配");
     const version = (await this.store.get("versions", revision.versionId))!;
     if (!version) throw new ApiError(400, "文档版本不存在");
-    assertTokenizerProfile(profile);
     const started = Date.now();
     const content = await this.buildRevision(task, token, version, revision, profile, report);
     await this.store.transaction(async (tx) => {
@@ -538,8 +536,7 @@ export class IndexingService {
         const nextPhase = progress.doclingPhase;
         const phaseChanged = !!nextPhase && nextPhase !== counters.doclingPhase;
         if (nextPhase) counters.doclingPhase = nextPhase;
-        const pagesComplete =
-          progress.totalPages !== null && progress.pages >= progress.totalPages;
+        const pagesComplete = progress.totalPages !== null && progress.pages >= progress.totalPages;
         return update(
           lastStage.stage,
           lastStage.completed,
@@ -558,8 +555,8 @@ export class IndexingService {
     // Acknowledged batches are reusable; deterministic point ids overwrite changed batches.
     // Obsolete tail points are removed only after the complete new stream is known.
     const checkpoints = task.payload?.indexBatches || {};
-    const batchSize = profile.provider !== "local" ? REMOTE_EMBEDDING_BATCH_SIZE : 16;
-    const concurrency = profile.provider !== "local" ? REMOTE_EMBEDDING_CONCURRENCY : 1;
+    const batchSize = REMOTE_EMBEDDING_BATCH_SIZE;
+    const concurrency = REMOTE_EMBEDDING_CONCURRENCY;
     const metrics = {
       parseWaitMs: 0,
       chunkMs: 0,
@@ -692,9 +689,12 @@ export class IndexingService {
         metrics.parseWaitMs += Date.now() - waitStarted;
         checkPending();
         const chunkStarted = Date.now();
-        const blocks = revision.modelProfile
-          ? await this.chunker.splitTokenStructured(part, tokenizer, profile, textOffset)
-          : this.chunker.splitStructured(part, undefined, undefined, textOffset);
+        const blocks = await this.chunker.splitTokenStructured(
+          part,
+          tokenizer,
+          profile,
+          textOffset,
+        );
         metrics.chunkMs += Date.now() - chunkStarted;
         pages.push(part.text);
         textOffset += part.text.length + 1;
@@ -781,10 +781,7 @@ export class IndexingService {
       JSON.stringify({
         kind: "embedding-batch-v1",
         profile,
-        baseUrl:
-          profile.provider !== "local"
-            ? profile.baseUrl || this.config.get("EMBEDDING_BASE_URL")
-            : undefined,
+        baseUrl: profile.baseUrl || this.config.get("EMBEDDING_BASE_URL"),
       }),
     );
     const directory = this.assets?.directory(context, cacheProfile);

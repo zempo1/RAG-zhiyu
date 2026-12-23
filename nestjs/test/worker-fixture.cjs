@@ -15,8 +15,8 @@ let context;
   context = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(EmbeddingsService)
     .useValue({
-      embedDocuments: async (texts) => texts.map(() => [1, ...Array(383).fill(0)]),
-      embedQuery: async () => [1, ...Array(383).fill(0)],
+      embedDocuments: async (texts) => texts.map(() => [1, ...Array(1023).fill(0)]),
+      embedQuery: async () => [1, ...Array(1023).fill(0)],
     })
     .overrideProvider(LlmService)
     .useValue(
