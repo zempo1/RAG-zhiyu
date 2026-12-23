@@ -1,5 +1,6 @@
 import { createServer, Server } from "node:http";
 import { AddressInfo } from "node:net";
+import { jest } from "@jest/globals";
 import { ConfigService } from "@nestjs/config";
 import { MemoryStore } from "../src/persistence/memory.store";
 import { ModelSettingsService } from "../src/modules/model-settings/model-settings.service";
@@ -286,6 +287,55 @@ test("incompatible indexes fail explicitly before hybrid fallback, while key rot
     );
   });
   expect(calls).toHaveLength(0);
+});
+
+test("legacy local and missing stored profiles are rejected before any embedding call", async () => {
+  const remote = currentModelProfile(
+    new ConfigService({
+      EMBEDDING_PROVIDER: "dashscope",
+      EMBEDDING_MODEL: "text-embedding-v4",
+      EMBEDDING_DIMENSIONS: 1024,
+    }),
+  );
+  for (const stored of [
+    { ...remote, provider: "local", model: "Xenova/all-MiniLM-L6-v2", dimensions: 384 },
+    null,
+  ]) {
+    const p = fixture();
+    const libraries = new KnowledgeBasesService(p.store);
+    const kb = await libraries.resolve(1);
+    const revision = await p.store.save("indexRevisions", {
+      documentId: 1,
+      modelProfile: stored,
+      status: "published",
+    });
+    await p.store.save("documents", {
+      id: 1,
+      userId: 1,
+      knowledgeBaseId: kb.id,
+      activeIndexRevisionId: revision.id,
+      filename: "a.md",
+      content: "原文",
+    });
+    const embed = jest.spyOn(p.embeddings, "embedQuery");
+    const retrieval = new RetrievalService(
+      p.embeddings,
+      new InMemoryVectorStore(),
+      p.store,
+      libraries,
+      undefined,
+      p.quality,
+      p.config,
+    );
+    const scope = await retrieval.createScope(1, kb.id);
+    const session = await retrieval.open(scope);
+    await expect(retrieval.search(session, "问题")).rejects.toThrow(
+      stored ? /旧版本地向量索引已停用/ : /旧索引缺少模型配置/,
+    );
+    expect(embed).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(0);
+    embed.mockRestore();
+  }
 });
 
 test("an old profile without a stored URL is compared with the environment URL, not the new account URL", async () => {

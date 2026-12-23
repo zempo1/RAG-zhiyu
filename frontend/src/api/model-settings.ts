@@ -1,12 +1,7 @@
 import request from "../utils/request";
 
 export type ModelRole = "chat" | "agent" | "vision" | "queryPlan" | "embedding" | "rerank";
-export type ModelProvider =
-  | "local"
-  | "dashscope"
-  | "siliconflow"
-  | "openai-compatible"
-  | "zhipu";
+export type ModelProvider = "dashscope" | "siliconflow" | "openai-compatible" | "zhipu";
 export interface ModelSetting {
   role: ModelRole;
   provider: ModelProvider;
@@ -19,7 +14,7 @@ export interface ModelSetting {
   sendDimensions?: boolean;
 }
 export interface ModelSettingInput {
-  provider: Exclude<ModelProvider, "local">;
+  provider: ModelProvider;
   baseUrl: string;
   model: string;
   apiKey?: string;

@@ -260,13 +260,10 @@ async function main(argv = process.argv.slice(2)) {
       ])
         if (!input[key]) throw new Error("Missing " + key + " for --live");
       for (const key of ["CHAT_TOKENIZER", "EMBEDDING_TOKENIZER"]) {
-        if (
-          input[key].startsWith("test:") ||
-          (!input[key].startsWith("estimate:") && !path.isAbsolute(input[key]))
-        )
+        if (input[key] !== "estimate:utf8-v1")
           throw new Error(
             key +
-              " must be an explicit conservative estimate or verified absolute local tokenizer path",
+              " must be estimate:utf8-v1 in --live mode; local tokenizer files are not supported",
           );
       }
     }
@@ -286,7 +283,7 @@ async function main(argv = process.argv.slice(2)) {
         UPLOAD_TEMP_DIR: path.join(temp, "uploads"),
         PAGE_ASSETS_DIR: path.join(temp, "pages"),
         VISION_ENABLED: false,
-        EMBEDDING_PROVIDER: options.live ? "dashscope" : "local",
+        EMBEDDING_PROVIDER: "dashscope",
         ...(!options.live
           ? { EMBEDDING_TOKENIZER: "estimate:utf8-v1", CHAT_TOKENIZER: "estimate:utf8-v1" }
           : {}),
@@ -624,7 +621,6 @@ async function main(argv = process.argv.slice(2)) {
     process.exitCode = 1;
   } finally {
     global.fetch = originalFetch;
-    await embeddings?.onModuleDestroy();
     await fs.rm(temp, { recursive: true, force: true });
     report.telemetry = {
       ...snapshotMetrics(),

@@ -5,7 +5,7 @@ import { ApiError } from "../../../common/api-error";
 
 export const MODEL_ROLES = ["chat", "agent", "vision", "queryPlan", "embedding", "rerank"] as const;
 export type ModelRole = (typeof MODEL_ROLES)[number];
-export type ModelProvider = "local" | "dashscope" | "siliconflow" | "openai-compatible" | "zhipu";
+export type ModelProvider = "dashscope" | "siliconflow" | "openai-compatible" | "zhipu";
 export interface ModelBinding {
   provider: ModelProvider;
   baseUrl: string;
@@ -73,9 +73,7 @@ export function environmentBindings(config: ConfigService): Record<ModelRole, Mo
   };
   const siliconFlowUrl = "https://api.siliconflow.cn/v1";
   const visionUrl = config.get("VISION_BASE_URL") || siliconFlowUrl;
-  const embeddingProvider =
-    config.get<ModelProvider>("EMBEDDING_PROVIDER") ||
-    (config.get("STORAGE_DRIVER") === "memory" ? "local" : "siliconflow");
+  const embeddingProvider = config.get<ModelProvider>("EMBEDDING_PROVIDER") || "siliconflow";
   const embeddingUrl =
     config.get("EMBEDDING_BASE_URL") ||
     (embeddingProvider === "siliconflow"
@@ -103,17 +101,11 @@ export function environmentBindings(config: ConfigService): Record<ModelRole, Mo
       baseUrl: embeddingUrl,
       model:
         config.get("EMBEDDING_MODEL") ||
-        (embeddingProvider === "local"
-          ? "Xenova/all-MiniLM-L6-v2"
-          : embeddingProvider === "siliconflow"
-            ? "BAAI/bge-m3"
-            : "qwen3.7-text-embedding-flash"),
+        (embeddingProvider === "siliconflow" ? "BAAI/bge-m3" : "qwen3.7-text-embedding-flash"),
       apiKey:
         config.get("EMBEDDING_API_KEY") ||
         (embeddingUrl === chat.baseUrl ? chat.apiKey : undefined),
-      dimensions: Number(
-        config.get("EMBEDDING_DIMENSIONS") || (embeddingProvider === "local" ? 384 : 1024),
-      ),
+      dimensions: Number(config.get("EMBEDDING_DIMENSIONS") || 1024),
       sendDimensions: embeddingProvider !== "siliconflow",
     },
     rerank: {

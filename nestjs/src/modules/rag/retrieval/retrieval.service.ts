@@ -3,7 +3,10 @@ import { Injectable, Optional } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { createHash } from "node:crypto";
 import { EmbeddingsService } from "../../embeddings/embeddings.service";
-import { assertEmbeddingCompatible, legacyModelProfile } from "../../embeddings/model-profile";
+import {
+  assertEmbeddingCompatible,
+  requireStoredModelProfile,
+} from "../../embeddings/model-profile";
 import { TokenizerService } from "../../embeddings/tokenizer.service";
 import { VectorStore } from "../../vector-store/vector-store.interface";
 import { KnowledgeBasesService } from "../../knowledge-bases/knowledge-bases.service";
@@ -39,7 +42,10 @@ function groupBySourceUnit<T extends Citation>(sources: T[]): T[] {
     }
     const previous = output[existing];
     const ids = [
-      ...new Set([...(previous.chunkIds || [previous.chunkId]), ...(source.chunkIds || [source.chunkId])]),
+      ...new Set([
+        ...(previous.chunkIds || [previous.chunkId]),
+        ...(source.chunkIds || [source.chunkId]),
+      ]),
     ].sort((a, b) => a - b);
     const chosen = source.text.length > previous.text.length ? source : previous;
     output[existing] = {
@@ -169,17 +175,27 @@ export class RetrievalService {
     }
     if (this.lexicalCache.size > 64)
       this.lexicalCache.delete(this.lexicalCache.keys().next().value!);
-    return searchLexical(query, indexes, allowed ?? new Set(session.chunks.map((c) => c.id))).slice(0, 40);
+    return searchLexical(query, indexes, allowed ?? new Set(session.chunks.map((c) => c.id))).slice(
+      0,
+      40,
+    );
   }
 
-  async searchPages(session: RetrievalSession, pages: number[], query: string, signal?: AbortSignal) {
+  async searchPages(
+    session: RetrievalSession,
+    pages: number[],
+    query: string,
+    signal?: AbortSignal,
+  ) {
     await this.verify(session.scope, signal);
-    const hits = pages.flatMap(page => {
-      const rows = session.chunks.filter(c => c.location?.page === page);
-      return this.lexical(session, query, new Set(rows.map(c => c.id))).slice(0, 3);
+    const hits = pages.flatMap((page) => {
+      const rows = session.chunks.filter((c) => c.location?.page === page);
+      return this.lexical(session, query, new Set(rows.map((c) => c.id))).slice(0, 3);
     });
     await this.verify(session.scope, signal);
-    return hits.map(hit => this.original(this.citation(session, session.byChunk.get(hit.id)!, hit.score)));
+    return hits.map((hit) =>
+      this.original(this.citation(session, session.byChunk.get(hit.id)!, hit.score)),
+    );
   }
 
   private async vector(
@@ -189,7 +205,7 @@ export class RetrievalService {
   ): Promise<Scored[]> {
     const groups = new Map<string, { profile: any; ids: number[] }>();
     for (const [id, revision] of session.revisions) {
-      const profile = revision.modelProfile || legacyModelProfile();
+      const profile = requireStoredModelProfile(revision.modelProfile);
       const key = JSON.stringify(profile);
       const group = groups.get(key) || { profile, ids: [] };
       group.ids.push(id);
@@ -230,10 +246,10 @@ export class RetrievalService {
     await this.verify(session.scope, options.signal);
     // General chat and reading original text need no vectors. Check only the actual
     // search selection, before allSettled/fallback can turn an incompatible index into silence.
-    if (this.config)
-      for (const revision of session.revisions.values())
-        assertEmbeddingCompatible(revision.modelProfile || legacyModelProfile(), this.config);
     const strategy = options.strategy || "hybrid-rerank";
+    if (this.config && strategy !== "keyword")
+      for (const revision of session.revisions.values())
+        assertEmbeddingCompatible(requireStoredModelProfile(revision.modelProfile), this.config);
     let lexical: Scored[] = [],
       vector: Scored[] = [];
     const degraded: string[] = [];
@@ -390,15 +406,19 @@ export class RetrievalService {
     }
     // 图片描述的上下文作为独立原文证据展开，避免给合成文字伪造连续偏移。
     // Follow the same recorded relationship from a matching caption back to its equation.
-    const nativeHits = evidence.filter(s => s.location?.contentType === "native");
+    const nativeHits = evidence.filter((s) => s.location?.contentType === "native");
     if (expandContext && nativeHits.length) {
       for (const formula of chunks) {
         if (formula.location?.formula?.status !== "verified" || included.has(formula.id)) continue;
         const ranges = formula.retrievalMetadata?.contextRanges;
         if (!Array.isArray(ranges)) continue;
-        const hit = nativeHits.find(s => s.documentId === formula.documentId &&
-          s.indexRevisionId === formula.indexRevisionId && s.location?.page === formula.location.page &&
-          ranges.some(r => r.start < s.location!.end && r.end > s.location!.start));
+        const hit = nativeHits.find(
+          (s) =>
+            s.documentId === formula.documentId &&
+            s.indexRevisionId === formula.indexRevisionId &&
+            s.location?.page === formula.location.page &&
+            ranges.some((r) => r.start < s.location!.end && r.end > s.location!.start),
+        );
         if (hit) add(formula, hit.score);
       }
     }
@@ -450,9 +470,7 @@ export class RetrievalService {
   }
 
   expandTables(_session: RetrievalSession, input: Citation[]): OriginalEvidence[] {
-    return groupBySourceUnit(input).map((source) =>
-      this.original(source as OriginalEvidence),
-    );
+    return groupBySourceUnit(input).map((source) => this.original(source as OriginalEvidence));
   }
 
   async resolveTableEvidence(session: RetrievalSession, input: Citation[], signal?: AbortSignal) {
@@ -493,22 +511,20 @@ export class RetrievalService {
   }
 
   context(sources: Citation[], options?: { readingOrder?: boolean }) {
-    return (
-      sources
-        .map(
-          (s) =>
-            "[" +
-            s.number +
-            "] 文件：" +
-            s.filename +
-            (s.location?.page ? " 第" + s.location.page + "页" : "") +
-            (s.sectionTitle ? " · " + s.sectionTitle : "") +
-            (s.location?.formula?.status === "verified" ? " · 已核对的公式转写" : "") +
-            "\n" +
-            s.text,
-        )
-        .join("\n\n")
-    );
+    return sources
+      .map(
+        (s) =>
+          "[" +
+          s.number +
+          "] 文件：" +
+          s.filename +
+          (s.location?.page ? " 第" + s.location.page + "页" : "") +
+          (s.sectionTitle ? " · " + s.sectionTitle : "") +
+          (s.location?.formula?.status === "verified" ? " · 已核对的公式转写" : "") +
+          "\n" +
+          s.text,
+      )
+      .join("\n\n");
   }
 
   citationEvidence(evidence: OriginalEvidence[]) {

@@ -602,8 +602,8 @@ const enabled = process.env.MYSQL_INTEGRATION === "1";
       .useValue({})
       .overrideProvider(EmbeddingsService)
       .useValue({
-        embedDocuments: async (texts: string[]) => texts.map(() => [1, 0]),
-        embedQuery: async () => [1, 0],
+        embedDocuments: async (texts: string[]) => texts.map(() => [1, ...Array(1023).fill(0)]),
+        embedQuery: async () => [1, ...Array(1023).fill(0)],
       })
       .overrideProvider(LlmService)
       .useValue(

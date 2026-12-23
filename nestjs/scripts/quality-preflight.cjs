@@ -13,7 +13,7 @@ const live = process.argv.includes("--live");
   const tokenizer = new TokenizerService(config);
   const report = {
     live,
-    note: "能够加载本地 tokenizer 不等于与远端模型精确匹配；样本 usage 对比也不能证明所有文本均匹配。",
+    note: "当前仅支持内置保守估算 tokenizer；估算不是远端真实 token 数，样本 usage 对比也不能证明所有文本均匹配。",
     embedding: {},
     chat: {},
   };
@@ -24,10 +24,15 @@ const live = process.argv.includes("--live");
     const id = config.get(field) || "estimate:utf8-v1";
     const result = (report[kind] = {
       configured: !!id,
-      local_loadable: false,
+      available: false,
       verified: false,
-      status: id === "estimate:utf8-v1" ? "conservative_estimate" : "requires_verification",
-      counting_mode: id === "estimate:utf8-v1" ? "utf8_bytes_estimate" : "local_tokenizer",
+      status: "unsupported",
+      counting_mode:
+        id === "estimate:utf8-v1"
+          ? "utf8_bytes_estimate"
+          : id === "test:unicode-v1"
+            ? "test_only"
+            : "unsupported",
       operator_note: config.get(field + "_ATTESTATION") || null,
     });
     if (!id) {
@@ -36,7 +41,8 @@ const live = process.argv.includes("--live");
     }
     try {
       result.sample_counts = await Promise.all(samples.map((text) => tokenizer.count(text, id)));
-      result.local_loadable = true;
+      result.available = true;
+      result.status = id === "estimate:utf8-v1" ? "conservative_estimate" : "test_only";
     } catch (error) {
       result.error = error.message;
     }
@@ -44,8 +50,8 @@ const live = process.argv.includes("--live");
   if (live) {
     const model = config.get("EMBEDDING_MODEL") || "qwen3.7-text-embedding-flash";
     const key = config.get("EMBEDDING_API_KEY");
-    if (!key || !report.embedding.local_loadable)
-      report.embedding.live_error = "缺少密钥或可加载 tokenizer，不执行付费校准";
+    if (!key || !report.embedding.available)
+      report.embedding.live_error = "缺少密钥或可用 tokenizer，不执行付费校准";
     else {
       try {
         const observed = [];
@@ -86,8 +92,8 @@ const live = process.argv.includes("--live");
   }
   console.log(JSON.stringify(report, null, 2));
   if (
-    !report.embedding.local_loadable ||
-    !report.chat.local_loadable ||
+    !report.embedding.available ||
+    !report.chat.available ||
     report.embedding.sample_usage_matches === false
   )
     process.exitCode = 1;

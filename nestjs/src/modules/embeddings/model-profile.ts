@@ -1,7 +1,5 @@
 import { createHash } from "node:crypto";
 import { ConfigService } from "@nestjs/config";
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
 import {
   currentModels,
   environmentBindings,
@@ -22,30 +20,30 @@ export interface ModelProfile {
   dimensions: number;
   tokenizer: string;
   chunkingVersion: string;
-  tokenizerDigest?: string;
 }
-export function tokenizerDigest(tokenizer: string): string | undefined {
-  if (!isAbsolute(tokenizer) || !existsSync(tokenizer)) return undefined;
-  const file = statSync(tokenizer).isDirectory() ? join(tokenizer, "tokenizer.json") : tokenizer;
-  return existsSync(file)
-    ? createHash("sha256").update(readFileSync(file)).digest("hex")
-    : undefined;
-}
-export function assertTokenizerProfile(profile: ModelProfile) {
-  if (profile.tokenizerDigest && tokenizerDigest(profile.tokenizer) !== profile.tokenizerDigest)
-    throw new Error("Tokenizer 文件与索引模型配置不匹配，请恢复对应版本或重建索引");
-}
-const LEGACY_MODEL = "Xenova/all-MiniLM-L6-v2";
-const LEGACY_REVISION = "6fa4bf687ce79106377b66d10009c0e513715e24";
-export function legacyModelProfile(_config?: ConfigService): ModelProfile {
-  return {
-    provider: "local",
-    model: LEGACY_MODEL,
-    revision: LEGACY_REVISION,
-    dimensions: 384,
-    tokenizer: LEGACY_MODEL,
-    chunkingVersion: "legacy",
-  };
+const REMOTE_PROVIDERS: readonly ModelProvider[] = [
+  "dashscope",
+  "siliconflow",
+  "openai-compatible",
+  "zhipu",
+];
+export function requireStoredModelProfile(value: unknown): ModelProfile {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new ApiError(409, "旧索引缺少模型配置，请重新索引或重建知识库");
+  const profile = value as Record<string, unknown>;
+  if (profile.provider === "local")
+    throw new ApiError(409, "旧版本地向量索引已停用，请重新索引或重建知识库");
+  if (
+    !REMOTE_PROVIDERS.includes(profile.provider as ModelProvider) ||
+    typeof profile.model !== "string" ||
+    typeof profile.revision !== "string" ||
+    typeof profile.dimensions !== "number" ||
+    !Number.isSafeInteger(profile.dimensions) ||
+    typeof profile.tokenizer !== "string" ||
+    typeof profile.chunkingVersion !== "string"
+  )
+    throw new ApiError(409, "旧索引缺少模型配置，请重新索引或重建知识库");
+  return profile as unknown as ModelProfile;
 }
 export function currentModelProfile(config: ConfigService): ModelProfile {
   const binding = modelBinding(config, "embedding");
@@ -58,18 +56,6 @@ export function currentModelProfile(config: ConfigService): ModelProfile {
       dimensions: binding.dimensions!,
       revision: config.get("EMBEDDING_REVISION") || "api-v1",
       tokenizer: config.get("EMBEDDING_TOKENIZER") || "estimate:utf8-v1",
-      tokenizerDigest: tokenizerDigest(config.get("EMBEDDING_TOKENIZER") || ""),
-      chunkingVersion: SEMANTIC_CHUNKING_VERSION,
-    };
-  if (binding.provider === "local")
-    return {
-      ...legacyModelProfile(),
-      model: config.get("LEGACY_EMBEDDING_MODEL") || LEGACY_MODEL,
-      revision: config.get("LEGACY_EMBEDDING_REVISION") || LEGACY_REVISION,
-      tokenizer:
-        config.get("STORAGE_DRIVER") === "memory"
-          ? "test:unicode-v1"
-          : config.get("EMBEDDING_TOKENIZER") || LEGACY_MODEL,
       chunkingVersion: SEMANTIC_CHUNKING_VERSION,
     };
   return {
@@ -80,16 +66,18 @@ export function currentModelProfile(config: ConfigService): ModelProfile {
     revision: config.get("EMBEDDING_REVISION") || "api-v1",
     dimensions: binding.dimensions!,
     tokenizer: config.get("EMBEDDING_TOKENIZER") || "estimate:utf8-v1",
-    tokenizerDigest: tokenizerDigest(config.get("EMBEDDING_TOKENIZER") || ""),
     chunkingVersion: SEMANTIC_CHUNKING_VERSION,
   };
 }
 export function profileFingerprint(profile: ModelProfile): string {
-  // Old collection suffix must remain byte-for-byte compatible with pre-migration indexes.
-  const values =
-    profile.provider === "local"
-      ? [profile.model, profile.revision, 384, "mean", "normalize", "fp32"]
-      : [profile.provider, profile.model, profile.revision, profile.dimensions, "normalize"];
+  // Collection suffix must remain byte-for-byte compatible with existing remote indexes.
+  const values = [
+    profile.provider,
+    profile.model,
+    profile.revision,
+    profile.dimensions,
+    "normalize",
+  ];
   // Profiles predating account settings keep their exact collection suffix.
   if (profile.baseUrl) values.push(profile.baseUrl);
   return createHash("sha256").update(JSON.stringify(values)).digest("hex");
@@ -104,10 +92,8 @@ export function assertEmbeddingCompatible(profile: ModelProfile, config: ConfigS
   const current = currentModelProfile(config);
   const identity = (p: ModelProfile) =>
     JSON.stringify([
-      p.provider === "local" ? "local" : "remote",
-      p.provider === "local"
-        ? ""
-        : normalizedModelUrl(p.baseUrl || environmentBindings(config).embedding.baseUrl),
+      "remote",
+      normalizedModelUrl(p.baseUrl || environmentBindings(config).embedding.baseUrl),
       p.model,
       p.revision,
       p.dimensions,

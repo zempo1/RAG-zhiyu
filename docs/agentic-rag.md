@@ -69,7 +69,7 @@ npm run eval:agentic -- --mock --limit 2 --output .data/agentic-smoke.json
 npm run eval:agentic -- --live --tune --limit 1 --output .data/agentic-live-smoke.json
 ```
 
-`--live` 要求显式配置 CHAT_API_KEY、EMBEDDING_API_KEY、CHAT_TOKENIZER、EMBEDDING_TOKENIZER；规划与重排密钥可按现有配置继承 CHAT_API_KEY。tokenizer 使用 `estimate:utf8-v1` 的保守预算，或事先验证的本地绝对路径。脚本在首次远程调用前检查 tokenizer；禁止 test tokenizer。真实兼容性检查应审阅每组失败、降级、工具步骤及供应商 usage，不能仅凭进程成功判断通过。
+`--live` 要求显式配置 CHAT_API_KEY、EMBEDDING_API_KEY、CHAT_TOKENIZER、EMBEDDING_TOKENIZER；规划与重排密钥可按现有配置继承 CHAT_API_KEY。tokenizer 必须显式设为 `estimate:utf8-v1` 的保守预算；本地 tokenizer 文件路径已不再支持，禁止 test tokenizer。脚本在首次远程调用前检查 tokenizer。真实兼容性检查应审阅每组失败、降级、工具步骤及供应商 usage，不能仅凭进程成功判断通过。
 
 ## 对照与上线门槛
 

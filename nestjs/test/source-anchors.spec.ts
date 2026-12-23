@@ -8,7 +8,7 @@ import { SourceUnitChunker } from "../src/modules/documents/chunkers/source-unit
 import { compactSearchEvidence } from "../src/modules/agent/evidence/search-evidence";
 import { ConfigService } from "@nestjs/config";
 import { TokenizerService } from "../src/modules/embeddings/tokenizer.service";
-import { legacyModelProfile } from "../src/modules/embeddings/model-profile";
+import { currentModelProfile } from "../src/modules/embeddings/model-profile";
 import { AgentService } from "../src/modules/agent/agent.service";
 import { AgentBudget } from "../src/modules/agent/graph/agent-budget";
 import { AgentTools } from "../src/modules/agent/tools/agent-tools";
@@ -139,7 +139,10 @@ it("keeps merged paragraph anchors in both token child and parent locations", as
       ],
     },
     tokenizer,
-    { ...legacyModelProfile(), tokenizer: "test:unicode-v1" },
+    {
+      ...currentModelProfile(new ConfigService({ STORAGE_DRIVER: "memory" })),
+      tokenizer: "test:unicode-v1",
+    },
     50,
   );
   expect(chunks[0].location.anchors?.map((a) => [a.start, a.end])).toEqual([[50, 55]]);
@@ -239,7 +242,10 @@ it("writes scoped Qdrant payloads without duplicating child or parent geometry",
     location,
     retrievalMetadata: { parentLocation: location },
   };
-  await vectors.addAll([[1, 0]], [segment], { ...legacyModelProfile(), dimensions: 2 });
+  await vectors.addAll([[1, 0]], [segment], {
+    ...currentModelProfile(new ConfigService({ EMBEDDING_PROVIDER: "dashscope" })),
+    dimensions: 2,
+  });
   expect(written.points[0].payload).toMatchObject({
     userId: 1,
     documentId: 3,
